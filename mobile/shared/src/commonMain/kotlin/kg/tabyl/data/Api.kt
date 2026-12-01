@@ -25,10 +25,14 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.readUTF8Line
-import kg.tabyl.Prefs
+import kg.tabyl.SessionStore
 import kg.tabyl.httpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,10 +45,25 @@ class ApiException(val status: Int, override val message: String, val fields: Ma
 
 val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
 
+@Serializable
+private data class StoredSession(val token: String, val userId: String? = null, val origin: String? = null)
+
 /** Client for /api/v1 — the same endpoints the website uses. */
-class Api(val baseUrl: String) {
-    var token: String? = Prefs.get("token")
-        private set
+class Api private constructor(val baseUrl: String, saved: String?) {
+    private val sessionLock = Mutex()
+    private var session: StoredSession? = saved?.takeIf { it.isNotBlank() }?.let { value ->
+        if (value.startsWith("{")) {
+            runCatching { json.decodeFromString<StoredSession>(value) }.getOrNull()?.takeIf { it.origin == baseUrl }
+        } else {
+            StoredSession(value)
+        }
+    }
+    val token: String? get() = session?.token
+    val accountId: String? get() = session?.userId
+
+    companion object {
+        suspend fun restore(baseUrl: String) = Api(baseUrl, SessionStore.read())
+    }
 
     private val http = httpClient {
         install(ContentNegotiation) { json(json) }
@@ -76,15 +95,34 @@ class Api(val baseUrl: String) {
     /* ---- auth ---- */
     suspend fun requestCode(phone: String) = post<JsonObject>("auth/code", buildJsonObject { put("phone", phone) })
     suspend fun verify(phone: String, code: String): User {
+        val previous = token
         val r = post<AuthOk>("auth/verify", buildJsonObject { put("phone", phone); put("code", code) })
-        token = r.token
-        Prefs.set("token", r.token)
+        sessionLock.withLock {
+            if (token != previous) throw CancellationException("Session changed")
+            persistSession(StoredSession(r.token, r.user.id, baseUrl))
+        }
         return r.user
     }
-    suspend fun logout() {
-        runCatching { post<JsonObject>("auth/logout") }
-        token = null
-        Prefs.set("token", null)
+
+    suspend fun bindAccount(expected: String, userId: String) = sessionLock.withLock {
+        if (token == expected && accountId != userId) {
+            persistSession(StoredSession(expected, userId, baseUrl))
+        }
+    }
+
+    suspend fun clearSession(expected: String): Boolean = sessionLock.withLock {
+        if (token != expected) return@withLock false
+        persistSession(null)
+        true
+    }
+
+    private suspend fun persistSession(value: StoredSession?) {
+        SessionStore.write(value?.let { json.encodeToString(it) })
+        session = value
+    }
+
+    suspend fun revokeSession(previous: String) {
+        http.post("api/v1/auth/logout") { header(HttpHeaders.Authorization, "Bearer $previous") }
     }
 
     /* ---- data ---- */
@@ -92,7 +130,7 @@ class Api(val baseUrl: String) {
     suspend fun me(): Me = get("me")
     suspend fun updateMe(name: String, city: String): JsonObject =
         http.patch("api/v1/me") { auth(); contentType(ContentType.Application.Json); setBody(buildJsonObject { put("name", name); put("city", city) }) }.ok()
-    suspend fun myAds(): Items = get("me/ads")
+    suspend fun myAds(): MyAds = get("me/ads")
 
     suspend fun ads(params: Map<String, String>, cursor: String? = null): AdsPage = get("ads") {
         params.forEach { (k, v) -> if (v.isNotBlank()) parameter(k, v) }
@@ -117,6 +155,8 @@ class Api(val baseUrl: String) {
     suspend fun user(id: String): UserPage = get("users/$id")
     suspend fun review(sellerId: String, rating: Int, text: String): JsonObject =
         post("users/$sellerId/reviews", buildJsonObject { put("rating", rating); put("text", text) })
+    suspend fun replyToReview(reviewId: String, reply: String): JsonObject =
+        post("reviews/$reviewId/reply", buildJsonObject { put("reply", reply) })
     suspend fun report(type: String, id: String, reason: String): JsonObject =
         post("reports", buildJsonObject { put("targetType", type); put("targetId", id); put("reason", reason) })
 

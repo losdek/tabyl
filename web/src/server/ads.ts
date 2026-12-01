@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "@/db/client";
 import { adPhotos, ads, favorites, users } from "@/db/schema";
@@ -21,11 +21,11 @@ export class AdValidationError extends Error {
   }
 }
 
-const base = z.object({
+export const adInputSchema = z.object({
   category: z.string(),
   title: z.string().trim().min(3, "Минимум 3 символа").max(80, "Не больше 80 символов"),
   description: z.string().trim().max(4000, "Не больше 4000 символов").default(""),
-  price: z.number().int().min(0).max(10_000_000_000).nullable(),
+  price: z.number().int().min(0).max(10_000_000_000).meta({ format: "int64" }).nullable(),
   currency: z.enum(["KGS", "USD"]),
   negotiable: z.boolean().default(false),
   condition: z.enum(["new", "used"]).nullable().default(null),
@@ -34,7 +34,7 @@ const base = z.object({
   attrs: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
   photoIds: z.array(z.string()).max(MAX_PHOTOS, `Не больше ${MAX_PHOTOS} фото`).default([]),
 });
-export type AdInput = z.input<typeof base>;
+export type AdInput = z.input<typeof adInputSchema>;
 
 function cleanAttrs(cat: Category, raw: Record<string, unknown>, errors: Record<string, string>) {
   const out: Record<string, string | number | boolean> = {};
@@ -65,7 +65,7 @@ function cleanAttrs(cat: Category, raw: Record<string, unknown>, errors: Record<
 
 export function validateAd(input: AdInput) {
   const errors: Record<string, string> = {};
-  const parsed = base.safeParse(input);
+  const parsed = adInputSchema.safeParse(input);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) errors[issue.path.join(".")] ??= issue.message;
   }
@@ -82,63 +82,68 @@ export function validateAd(input: AdInput) {
 
 /* ---------------- writes ---------------- */
 
-async function attachPhotos(db: DB, userId: string, adId: string, photoIds: string[]) {
-  if (photoIds.length) {
-    const owned = await db
-      .select({ id: adPhotos.id })
-      .from(adPhotos)
-      .where(and(inArray(adPhotos.id, photoIds), eq(adPhotos.userId, userId), or(isNull(adPhotos.adId), eq(adPhotos.adId, adId))));
-    const ok = new Set(owned.map((p) => p.id));
-    let pos = 0;
-    for (const id of photoIds) {
-      if (!ok.has(id)) continue;
-      await db.update(adPhotos).set({ adId, position: pos++ }).where(eq(adPhotos.id, id));
-    }
+async function attachPhotos(db: Pick<DB, "update">, userId: string, adId: string, photoIds: string[]) {
+  const keep: string[] = [];
+  for (const id of new Set(photoIds)) {
+    const [attached] = await db.update(adPhotos).set({ adId, position: keep.length }).where(and(
+      eq(adPhotos.id, id),
+      eq(adPhotos.userId, userId),
+      or(isNull(adPhotos.adId), eq(adPhotos.adId, adId)),
+    )).returning({ id: adPhotos.id });
+    if (attached) keep.push(attached.id);
   }
   // photos removed from the ad are detached (cleaned up by the storage sweep)
-  const keep = photoIds.length ? photoIds : ["-"];
   await db
     .update(adPhotos)
     .set({ adId: null })
-    .where(and(eq(adPhotos.adId, adId), sql`${adPhotos.id} not in ${keep}`));
+    .where(and(eq(adPhotos.adId, adId), keep.length ? notInArray(adPhotos.id, keep) : undefined));
+}
+
+async function lockSeller(db: Pick<DB, "select">, userId: string) {
+  const [seller] = await db.select({ bannedAt: users.bannedAt })
+    .from(users).where(eq(users.id, userId)).for("update");
+  if (!seller || seller.bannedAt) throw new Error("seller_unavailable");
 }
 
 export async function createAd(db: DB, userId: string, input: AdInput, now = new Date()) {
-  invalidateSearch();
   const data = validateAd(input);
   const id = shortId();
-  await db.insert(ads).values({
-    id,
-    userId,
-    category: data.category,
-    title: data.title,
-    description: data.description,
-    price: data.price,
-    currency: data.currency,
-    negotiable: data.negotiable,
-    condition: data.condition,
-    city: data.city,
-    district: data.district,
-    attrs: data.attrs,
-    status: "active",
-    createdAt: now,
-    updatedAt: now,
-    bumpedAt: now,
+  const flags = await db.transaction(async (tx) => {
+    await lockSeller(tx, userId);
+    await tx.insert(ads).values({
+      id,
+      userId,
+      category: data.category,
+      title: data.title,
+      description: data.description,
+      price: data.price,
+      currency: data.currency,
+      negotiable: data.negotiable,
+      condition: data.condition,
+      city: data.city,
+      district: data.district,
+      attrs: data.attrs,
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+      bumpedAt: now,
+    });
+    await attachPhotos(tx, userId, id, data.photoIds);
+    return autoCheckAd(tx, id);
   });
-  await attachPhotos(db, userId, id, data.photoIds);
-  const flags = await autoCheckAd(db, id);
   invalidateSearch();
   return { id, status: flags.some((f) => f.hold) ? ("pending" as const) : ("active" as const), flags };
 }
 
 export async function updateAd(db: DB, userId: string, id: string, input: AdInput, now = new Date()) {
-  invalidateSearch();
-  const [ad] = await db.select().from(ads).where(eq(ads.id, id)).limit(1);
-  if (!ad || ad.userId !== userId) throw new Error("not_found");
-  const data = validateAd(input);
-  await db
-    .update(ads)
-    .set({
+  const edited = await db.transaction(async (tx) => {
+    await lockSeller(tx, userId);
+    const [ad] = await tx.select({ status: ads.status }).from(ads)
+      .where(and(eq(ads.id, id), eq(ads.userId, userId))).for("update");
+    if (!ad) throw new Error("not_found");
+    const data = validateAd(input);
+    const status = ad.status === "rejected" ? "pending" : ad.status;
+    await tx.update(ads).set({
       category: data.category,
       title: data.title,
       description: data.description,
@@ -150,23 +155,28 @@ export async function updateAd(db: DB, userId: string, id: string, input: AdInpu
       district: data.district,
       attrs: data.attrs,
       updatedAt: now,
-      // a rejected ad goes back to the queue after editing
-      status: ad.status === "rejected" ? "active" : ad.status,
+      status,
       rejectReason: null,
-    })
-    .where(eq(ads.id, id));
-  await attachPhotos(db, userId, id, data.photoIds);
-  const flags = await autoCheckAd(db, id);
+    }).where(eq(ads.id, id));
+    await attachPhotos(tx, userId, id, data.photoIds);
+    const flags = await autoCheckAd(tx, id);
+    return { id, flags, status: status === "active" && flags.some((f) => f.hold) ? "pending" : status };
+  });
   invalidateSearch();
-  return { id, flags };
+  return edited;
 }
 
 export async function setAdStatus(db: DB, userId: string, id: string, status: "active" | "sold" | "closed") {
-  invalidateSearch();
-  const [ad] = await db.select().from(ads).where(eq(ads.id, id)).limit(1);
-  if (!ad || ad.userId !== userId) throw new Error("not_found");
-  if (ad.status === "rejected" || ad.status === "pending") throw new Error("under_moderation");
-  await db.update(ads).set({ status, updatedAt: new Date() }).where(eq(ads.id, id));
+  await db.transaction(async (tx) => {
+    await lockSeller(tx, userId);
+    const [ad] = await tx.select({ status: ads.status }).from(ads)
+      .where(and(eq(ads.id, id), eq(ads.userId, userId))).for("update");
+    if (!ad) throw new Error("not_found");
+    if (ad.status === "rejected" || ad.status === "pending") throw new Error("under_moderation");
+    if (ad.status === status) return;
+    await tx.update(ads).set({ status, updatedAt: new Date() }).where(eq(ads.id, id));
+    if (status === "active") await autoCheckAd(tx, id);
+  });
   invalidateSearch();
 }
 
@@ -176,9 +186,17 @@ export async function deleteAd(db: DB, userId: string, id: string) {
   invalidateSearch();
 }
 
-export async function countView(db: DB, id: string, field: "views" | "phoneViews" = "views") {
-  const col = field === "views" ? ads.views : ads.phoneViews;
-  await db.update(ads).set({ [field]: sql`${col} + 1` }).where(eq(ads.id, id));
+export async function countView(db: DB, id: string) {
+  await db.update(ads).set({ views: sql`${ads.views} + 1` }).where(eq(ads.id, id));
+}
+
+export async function revealAdPhone(db: DB, id: string): Promise<string | null> {
+  const [ad] = await db.update(ads).set({ phoneViews: sql`${ads.phoneViews} + 1` })
+    .from(users).where(and(
+      eq(ads.id, id), eq(ads.status, "active"),
+      eq(users.id, ads.userId), isNull(users.bannedAt), isNotNull(users.phone), sql`${users.phone} <> ''`,
+    )).returning({ phone: users.phone });
+  return ad?.phone ?? null;
 }
 
 /* ---------------- reads ---------------- */

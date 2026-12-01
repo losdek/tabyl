@@ -15,16 +15,3 @@ export function FeedSkeleton() {
     </div>
   );
 }
-
-export function AdSkeleton() {
-  return (
-    <div className="mx-auto max-w-[1100px] md:px-8 md:pt-6" aria-busy="true" aria-label="Загружаем объявление">
-      <div className="skeleton aspect-[4/3] !rounded-none md:max-w-[700px] md:!rounded-[12px]" />
-      <div className="grid gap-3 px-4 pt-5 md:px-0">
-        <div className="skeleton h-9 w-40" />
-        <div className="skeleton h-6 w-3/4" />
-        <div className="skeleton h-4 w-1/2" />
-      </div>
-    </div>
-  );
-}

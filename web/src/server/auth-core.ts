@@ -3,7 +3,7 @@
  * shared by the website (cookies) and the mobile API (bearer tokens).
  */
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
-import { timingSafeEqual } from "node:crypto";
+import { randomInt, timingSafeEqual } from "node:crypto";
 import type { DB } from "@/db/client";
 import { loginCodes, sessions, users } from "@/db/schema";
 import { sha256, token, uuid } from "@/lib/ids";
@@ -18,14 +18,21 @@ export type User = typeof users.$inferSelect;
 
 export class AuthError extends Error {
   constructor(
-    public code: "bad_phone" | "too_many_codes" | "no_code" | "wrong_code" | "too_many_tries" | "banned",
+    public code: "bad_phone" | "too_many_codes" | "no_code" | "wrong_code" | "too_many_tries" | "banned" | "google_link" | "sms_unavailable",
     message: string,
   ) {
     super(message);
   }
 }
 
-const secret = () => process.env.TABYL_SECRET ?? "dev-only-secret-change-me";
+const localCodes = () => process.env.NODE_ENV !== "production" || process.env.TABYL_E2E === "1";
+const smsUnavailable = () => new AuthError("sms_unavailable", "Вход по СМС сейчас недоступен. Попробуйте позже.");
+const secret = () => {
+  const value = process.env.TABYL_SECRET;
+  if (localCodes()) return value || "dev-only-secret-change-me";
+  if (!value || value.length < 32 || value === "dev-only-secret-change-me") throw smsUnavailable();
+  return value;
+};
 const hashCode = (phone: string, code: string) => sha256(`${secret()}:${phone}:${code}`);
 
 /** Delivery is pluggable: SMS provider in production, terminal locally. */
@@ -39,7 +46,33 @@ export const devSender: CodeSender = async (phone, code) => {
   console.log(`\n  [tabyl] код входа для ${phone}: ${code}\n`);
 };
 
-export async function requestCode(db: DB, rawPhone: string, send: CodeSender = devSender, now = new Date()) {
+function configuredSender(): CodeSender {
+  if (localCodes()) return devSender;
+  const endpoint = process.env.TABYL_SMS_WEBHOOK_URL;
+  const webhookToken = process.env.TABYL_SMS_WEBHOOK_TOKEN;
+  if (!endpoint || !webhookToken) throw smsUnavailable();
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw smsUnavailable();
+  }
+  if (url.protocol !== "https:" || url.username || url.password) throw smsUnavailable();
+  return async (phone, code) => {
+    try {
+      const response = await fetch(url, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${webhookToken}` },
+        body: JSON.stringify({ phone, code }), redirect: "error", signal: AbortSignal.timeout(8000),
+      });
+      if (response.ok) return;
+    } catch {
+      throw smsUnavailable();
+    }
+    throw smsUnavailable();
+  };
+}
+
+export async function requestCode(db: DB, rawPhone: string, send?: CodeSender, now = new Date()) {
   const phone = normalizePhone(rawPhone);
   if (!phone) throw new AuthError("bad_phone", "Проверьте номер: нужно 9 цифр после +996");
   const hourAgo = new Date(now.getTime() - 3_600_000);
@@ -49,15 +82,22 @@ export async function requestCode(db: DB, rawPhone: string, send: CodeSender = d
     .where(and(eq(loginCodes.phone, phone), gt(loginCodes.createdAt, hourAgo)));
   if (n >= CODES_PER_HOUR) throw new AuthError("too_many_codes", "Слишком много кодов за час. Попробуйте позже");
 
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const deliver = send ?? configuredSender();
+  const code = String(randomInt(100000, 1000000));
+  const id = uuid();
   await db.insert(loginCodes).values({
-    id: uuid(),
+    id,
     phone,
     codeHash: hashCode(phone, code),
     createdAt: now,
     expiresAt: new Date(now.getTime() + CODE_TTL_MS),
   });
-  await send(phone, code);
+  try {
+    await deliver(phone, code);
+  } catch (error) {
+    await db.update(loginCodes).set({ usedAt: now }).where(eq(loginCodes.id, id));
+    throw error;
+  }
   return { phone };
 }
 
@@ -123,14 +163,16 @@ export async function userForGoogle(
   const [existing] = await db.select().from(users).where(eq(users.googleSub, info.sub)).limit(1);
   if (existing) {
     if (existing.bannedAt) throw new AuthError("banned", "Аккаунт заблокирован модератором");
+    if (linkTo && existing.id !== linkTo.id) throw new AuthError("google_link", "Этот аккаунт Google уже привязан");
     return existing;
   }
   if (linkTo) {
     const [u] = await db
       .update(users)
       .set({ googleSub: info.sub, email: linkTo.email ?? info.email ?? null })
-      .where(eq(users.id, linkTo.id))
+      .where(and(eq(users.id, linkTo.id), isNull(users.googleSub), isNull(users.bannedAt)))
       .returning();
+    if (!u) throw new AuthError("google_link", "Не удалось привязать аккаунт Google");
     return u;
   }
   const [u] = await db

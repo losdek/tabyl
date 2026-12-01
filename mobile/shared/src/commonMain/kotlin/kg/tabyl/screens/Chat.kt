@@ -106,6 +106,7 @@ fun ChatsScreen(app: AppState) {
 
 @Composable
 fun ChatScreen(app: AppState, id: String) {
+    var reportId by remember(id) { mutableStateOf<String?>(null) }
     var thread by remember { mutableStateOf<Thread?>(null) }
     val msgs = remember { mutableStateListOf<Msg>() }
     val fresh = remember { mutableStateListOf<String>() }
@@ -139,6 +140,14 @@ fun ChatScreen(app: AppState, id: String) {
         }
     }
     LaunchedEffect(msgs.size) { if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size) }
+    val exchangedMessages = me != null && msgs.any { it.senderId == me } && msgs.any { it.senderId != me }
+    LaunchedEffect(id, exchangedMessages) {
+        if (exchangedMessages && thread?.canReview == false) {
+            runCatching { app.api.thread(id) }.onSuccess { latest ->
+                thread = thread?.copy(canReview = latest.canReview)
+            }
+        }
+    }
 
     fun send(body: kotlinx.serialization.json.JsonObject, after: () -> Unit = {}) = scope.launch {
         runCatching { app.api.send(id, body) }.onSuccess { m -> if (msgs.none { it.id == m.id }) { fresh.add(m.id); msgs.add(m) }; after() }
@@ -146,6 +155,9 @@ fun ChatScreen(app: AppState, id: String) {
     }
 
     val t = thread
+    reportId?.let { target ->
+        ReportDialog(app, target, ReportTarget.Message, onClose = { reportId = null })
+    }
     Column(Modifier.fillMaxSize().background(T.bg).imePadding()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconBtn(Icons.back, "Все чаты", { app.back() })
@@ -178,7 +190,14 @@ fun ChatScreen(app: AppState, id: String) {
                 val lastOfGroup = msgs.getOrNull(msgs.indexOf(m) + 1)?.senderId != m.senderId
                 AnimatedVisibility(visible = true, enter = if (m.id in fresh) fadeIn() + scaleIn(initialScale = .96f) else fadeIn(initialAlpha = 1f)) {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                        Bubble(app, m, mine, t?.ad?.city ?: "")
+                        if (mine || me == null) {
+                            Bubble(app, m, mine, t?.ad?.city ?: "")
+                        } else {
+                            Row(verticalAlignment = Alignment.Top) {
+                                Box(Modifier.weight(1f, fill = false)) { Bubble(app, m, mine, t?.ad?.city ?: "") }
+                                IconBtn(Icons.more, "Пожаловаться на сообщение", { reportId = m.id }, tint = T.mut)
+                            }
+                        }
                         if (lastOfGroup) Text(
                             clockTime(m.createdAt) + if (mine && m.id == msgs.lastOrNull { it.senderId == me }?.id) (if (m.readAt != null) " · прочитано" else " · отправлено") else "",
                             style = MaterialTheme.typography.labelSmall.copy(color = T.mut), modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),

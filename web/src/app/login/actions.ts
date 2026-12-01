@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { users } from "@/db/schema";
+import { loginDestination } from "@/lib/login-destination";
 import { AuthError, requestCode, verifyCode } from "@/server/auth-core";
 import { mergeGuestFavs } from "@/server/guest-favs";
 import { setSessionCookie } from "@/server/session";
@@ -10,11 +11,9 @@ import { setSessionCookie } from "@/server/session";
 export type Mode = "login" | "register";
 export type LoginState = { step: "phone" | "code"; mode: Mode; phone: string; name: string; error?: string; next: string };
 
-const safeNext = (n: string) => (n.startsWith("/") && !n.startsWith("//") ? n : "/");
-
 export async function loginAction(prev: LoginState, form: FormData): Promise<LoginState> {
   const db = await getDb();
-  const next = safeNext(String(form.get("next") ?? prev.next ?? "/"));
+  const next = loginDestination(String(form.get("next") ?? prev.next ?? "/"));
   const intent = String(form.get("intent") ?? "send");
   const mode: Mode = form.get("mode") === "register" ? "register" : prev.mode;
   try {

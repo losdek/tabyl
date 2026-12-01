@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -7,10 +8,14 @@ import { users } from "@/db/schema";
 import { cityName } from "@/domain/places";
 import { count, lastSeen, memberSince, NBSP, relativeTime } from "@/lib/format";
 import { searchAds } from "@/server/ads";
+import { REPORT_REASONS } from "@/server/moderation";
 import { canReview, reviewsFor, sellerRating } from "@/server/reviews";
 import { currentUser } from "@/server/session";
-import { AdCard, Masonry } from "@/ui/AdCard";
+import { AdCard } from "@/ui/AdCard";
+import { Masonry } from "@/ui/Masonry";
 import { Header } from "@/ui/Header";
+import { ReportForm } from "@/ui/ReportForm";
+import { reportProfile } from "./actions";
 import { ReplyForm, ReviewForm } from "./ReviewForms";
 
 export async function generateMetadata(props: PageProps<"/u/[id]">): Promise<Metadata> {
@@ -48,6 +53,15 @@ export default async function SellerPage(props: PageProps<"/u/[id]">) {
             <p className="text-xs text-mut">{memberSince(seller.createdAt)}</p>
           </div>
         </section>
+        {me?.id !== id && (
+          <div className="mt-1 px-1">
+            {me ? <ReportForm label="Пожаловаться на профиль" reasons={REPORT_REASONS.user} reportAction={reportProfile.bind(null, id)} /> : (
+              <Link href={`/login?next=${encodeURIComponent(`/u/${id}`)}`} className="pseudo inline-flex min-h-11 items-center text-sm text-mut">
+                Пожаловаться на профиль
+              </Link>
+            )}
+          </div>
+        )}
 
         <h2 className="px-1 pt-8 pb-3 text-lg font-medium">{count(page.items.length, ["объявление", "объявления", "объявлений"])}</h2>
         {page.items.length ? <Masonry>{page.items.map((a) => <AdCard key={a.id} ad={a} fav={favs.has(a.id)} />)}</Masonry> : <p className="px-1 text-sm text-mut">Сейчас ничего не продаёт</p>}

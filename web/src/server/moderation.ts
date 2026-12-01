@@ -1,7 +1,7 @@
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { invalidateSearch } from "./search-cache";
-import { adPhotos, ads, auditLog, messages, reports, sessions, users } from "@/db/schema";
+import { adPhotos, ads, auditLog, conversations, messages, reports, sessions, users } from "@/db/schema";
 import { uuid } from "@/lib/ids";
 
 /**
@@ -22,7 +22,9 @@ export const REPORT_REASONS = {
   message: ["Спам", "Оскорбления", "Мошенничество", "Другое"],
 } as const;
 
-export async function autoCheckAd(db: DB, adId: string): Promise<Flag[]> {
+export class ReportError extends Error {}
+
+export async function autoCheckAd(db: Pick<DB, "select" | "delete" | "insert" | "update">, adId: string): Promise<Flag[]> {
   const [ad] = await db.select().from(ads).where(eq(ads.id, adId)).limit(1);
   if (!ad) return [];
   const text = `${ad.title}\n${ad.description}`.toLowerCase();
@@ -50,7 +52,6 @@ export async function autoCheckAd(db: DB, adId: string): Promise<Flag[]> {
   }
   if (flags.some((f) => f.hold) && ad.status === "active") {
     await db.update(ads).set({ status: "pending" }).where(eq(ads.id, adId));
-    invalidateSearch();
   }
   return flags;
 }
@@ -64,22 +65,52 @@ export async function report(
   note = "",
 ) {
   const allowed: readonly string[] = REPORT_REASONS[targetType];
-  if (!allowed.includes(reason)) throw new Error("bad_reason");
-  await db.insert(reports).values({ id: uuid(), reporterId, targetType, targetId, reason, note: note.slice(0, 500) });
-  // three independent fraud reports hide an ad until a moderator looks
-  if (targetType === "ad" && reason === "Мошенничество") {
-    const [{ n }] = await db
+  if (!allowed.includes(reason)) throw new ReportError("Выберите причину жалобы");
+  const entry = { id: uuid(), reporterId, targetType, targetId, reason, note: note.slice(0, 500) };
+  if (targetType !== "ad") {
+    if (!reporterId) throw new ReportError("Войдите, чтобы отправить жалобу");
+    await db.transaction(async (tx) => {
+      if (targetType === "message") {
+        const [message] = await tx.select({ id: messages.id }).from(messages)
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .where(and(eq(messages.id, targetId), ne(messages.senderId, reporterId),
+            or(eq(conversations.buyerId, reporterId), eq(conversations.sellerId, reporterId))))
+          .for("update", { of: messages });
+        if (!message) throw new ReportError("Сообщение недоступно для жалобы");
+      } else {
+        if (reporterId === targetId) throw new ReportError("Нельзя пожаловаться на себя");
+        const [target] = await tx.select({ bannedAt: users.bannedAt }).from(users)
+          .where(eq(users.id, targetId)).for("update");
+        if (!target || target.bannedAt) throw new ReportError("Профиль недоступен для жалобы");
+      }
+      const [existing] = await tx.select({ id: reports.id }).from(reports).where(and(
+        eq(reports.targetType, targetType), eq(reports.targetId, targetId),
+        eq(reports.reporterId, reporterId), eq(reports.status, "open"),
+      )).limit(1);
+      if (!existing) await tx.insert(reports).values(entry);
+    });
+    return;
+  }
+  const held = await db.transaction(async (tx) => {
+    const [ad] = await tx.select({ owner: ads.userId, status: ads.status })
+      .from(ads).where(eq(ads.id, targetId)).for("update");
+    if (!ad || ad.status !== "active") throw new ReportError("Объявление больше недоступно");
+    if (ad.owner === reporterId) throw new ReportError("Нельзя пожаловаться на своё объявление");
+    await tx.insert(reports).values(entry);
+    // Three independent fraud reports hide an ad until a moderator looks.
+    if (reason !== "Мошенничество") return false;
+    const [{ n }] = await tx
       .select({ n: sql<number>`count(distinct ${reports.reporterId})::int` })
       .from(reports)
       .where(and(eq(reports.targetType, "ad"), eq(reports.targetId, targetId), eq(reports.reason, "Мошенничество"), eq(reports.status, "open")));
-    if (n >= 3) {
-      await db.update(ads).set({ status: "pending" }).where(and(eq(ads.id, targetId), eq(ads.status, "active")));
-      invalidateSearch();
-    }
-  }
+    if (n < 3) return false;
+    await tx.update(ads).set({ status: "pending" }).where(eq(ads.id, targetId));
+    return true;
+  });
+  if (held) invalidateSearch();
 }
 
-async function audit(db: DB, actorId: string, action: string, targetType: string, targetId: string, details?: Record<string, unknown>) {
+async function audit(db: Pick<DB, "insert">, actorId: string, action: string, targetType: string, targetId: string, details?: Record<string, unknown>) {
   await db.insert(auditLog).values({ id: uuid(), actorId, action, targetType, targetId, details });
 }
 
@@ -89,26 +120,49 @@ export async function queue(db: DB) {
   return { reports: open, pending };
 }
 
+export async function sellerModerationHistory(db: DB, sellerId: string) {
+  const decisions = await db.select({
+    id: auditLog.id, adId: ads.id, title: ads.title, action: auditLog.action,
+    details: auditLog.details, createdAt: auditLog.createdAt,
+  }).from(ads).innerJoin(auditLog, and(eq(auditLog.targetType, "ad"), eq(auditLog.targetId, ads.id)))
+    .where(and(eq(ads.userId, sellerId), inArray(auditLog.action, ["ad.approve", "ad.reject"])))
+    .orderBy(desc(auditLog.createdAt), desc(auditLog.id)).limit(20);
+  return decisions.map(({ action, details, createdAt, ...listing }) => ({
+    ...listing,
+    decision: action === "ad.approve" ? "approved" as const : "rejected" as const,
+    reason: action === "ad.reject" && typeof details?.reason === "string" ? details.reason.slice(0, 300) : null,
+    createdAt: createdAt.toISOString(),
+  }));
+}
+
 export async function approveAd(db: DB, adminId: string, adId: string) {
-  invalidateSearch();
-  await db.update(ads).set({ status: "active", rejectReason: null }).where(eq(ads.id, adId));
-  await db
-    .update(reports)
-    .set({ status: "dismissed", resolution: "Объявление одобрено", resolvedBy: adminId, resolvedAt: new Date() })
-    .where(and(eq(reports.targetType, "ad"), eq(reports.targetId, adId), eq(reports.status, "open")));
-  invalidateSearch();
-  await audit(db, adminId, "ad.approve", "ad", adId);
+  const approved = await db.transaction(async (tx) => {
+    const [seller] = await tx.select({ bannedAt: users.bannedAt }).from(users)
+      .innerJoin(ads, eq(ads.userId, users.id)).where(eq(ads.id, adId))
+      .for("update", { of: users });
+    if (!seller || seller.bannedAt) return false;
+    const [ad] = await tx.update(ads).set({ status: "active", rejectReason: null })
+      .where(and(eq(ads.id, adId), eq(ads.status, "pending"))).returning({ id: ads.id });
+    if (!ad) return false;
+    await tx.update(reports)
+      .set({ status: "dismissed", resolution: "Объявление одобрено", resolvedBy: adminId, resolvedAt: new Date() })
+      .where(and(eq(reports.targetType, "ad"), eq(reports.targetId, adId), eq(reports.status, "open")));
+    await audit(tx, adminId, "ad.approve", "ad", adId);
+    return true;
+  });
+  if (approved) invalidateSearch();
+  return approved;
 }
 
 export async function rejectAd(db: DB, adminId: string, adId: string, reason: string) {
+  await db.transaction(async (tx) => {
+    await tx.update(ads).set({ status: "rejected", rejectReason: reason.slice(0, 300) }).where(eq(ads.id, adId));
+    await tx.update(reports)
+      .set({ status: "resolved", resolution: `Отклонено: ${reason}`, resolvedBy: adminId, resolvedAt: new Date() })
+      .where(and(eq(reports.targetType, "ad"), eq(reports.targetId, adId), eq(reports.status, "open")));
+    await audit(tx, adminId, "ad.reject", "ad", adId, { reason });
+  });
   invalidateSearch();
-  await db.update(ads).set({ status: "rejected", rejectReason: reason.slice(0, 300) }).where(eq(ads.id, adId));
-  await db
-    .update(reports)
-    .set({ status: "resolved", resolution: `Отклонено: ${reason}`, resolvedBy: adminId, resolvedAt: new Date() })
-    .where(and(eq(reports.targetType, "ad"), eq(reports.targetId, adId), eq(reports.status, "open")));
-  invalidateSearch();
-  await audit(db, adminId, "ad.reject", "ad", adId, { reason });
 }
 
 export async function dismissReport(db: DB, adminId: string, reportId: string) {
@@ -120,12 +174,13 @@ export async function dismissReport(db: DB, adminId: string, reportId: string) {
 }
 
 export async function banUser(db: DB, adminId: string, userId: string, reason: string) {
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({ bannedAt: new Date(), banReason: reason.slice(0, 300) }).where(eq(users.id, userId));
+    await tx.delete(sessions).where(eq(sessions.userId, userId));
+    await tx.update(ads).set({ status: "closed" }).where(and(eq(ads.userId, userId), eq(ads.status, "active")));
+    await audit(tx, adminId, "user.ban", "user", userId, { reason });
+  });
   invalidateSearch();
-  await db.update(users).set({ bannedAt: new Date(), banReason: reason.slice(0, 300) }).where(eq(users.id, userId));
-  await db.delete(sessions).where(eq(sessions.userId, userId));
-  await db.update(ads).set({ status: "closed" }).where(and(eq(ads.userId, userId), eq(ads.status, "active")));
-  invalidateSearch();
-  await audit(db, adminId, "user.ban", "user", userId, { reason });
 }
 
 export async function unbanUser(db: DB, adminId: string, userId: string) {

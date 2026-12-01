@@ -4,6 +4,7 @@ import { clockTime, NBSP } from "@/lib/format";
 import { Icon } from "@/ui/icons";
 import { photoUrl } from "@/ui/Photo";
 import { readAction, sendAction } from "../actions";
+import { MessageReport } from "./MessageReport";
 
 export type Msg = {
   id: string;
@@ -41,11 +42,13 @@ function groups(list: Msg[]) {
   return out;
 }
 
-export function Thread({ id, me, initial, city, blocked }: { id: string; me: string; initial: Msg[]; city: string; blocked: boolean }) {
+export function Thread({ id, me, initial, city, blocked, reportReasons }: { id: string; me: string; initial: Msg[]; city: string; blocked: boolean; reportReasons: readonly string[] }) {
   const [list, setList] = useState(initial);
   const [text, setText] = useState("");
   const [placeOpen, setPlaceOpen] = useState(false);
   const [error, setError] = useState("");
+  const [reportId, setReportId] = useState<string | null>(null);
+  const [reportSent, setReportSent] = useState(false);
   const [pending, start] = useTransition();
   const bottom = useRef<HTMLDivElement>(null);
   // only messages that arrive while the chat is open animate in
@@ -110,27 +113,32 @@ export function Thread({ id, me, initial, city, blocked }: { id: string; me: str
                     ? `rounded-l-[18px] ${first ? "rounded-tr-[18px]" : "rounded-tr-[6px]"} ${lastIn ? "rounded-br-[18px]" : "rounded-br-[6px]"}`
                     : `rounded-r-[18px] ${first ? "rounded-tl-[18px]" : "rounded-tl-[6px]"} ${lastIn ? "rounded-bl-[18px]" : "rounded-bl-[6px]"}`;
                   const bg = mine ? "bg-mine" : "bg-field";
+                  let bubble;
                   if (m.kind === "photo") {
                     const p = m.payload as { photoId: string; width: number; height: number; blur: string };
-                    return (
-                      <a key={m.id} href={photoUrl(p.photoId, 1280)} target="_blank" className={`${seen.has(m.id) ? "" : "bubble-in"} block w-[220px] overflow-hidden ${r}`}>
+                    bubble = (
+                      <a href={photoUrl(p.photoId, 1280)} target="_blank" className={`${seen.has(m.id) ? "" : "bubble-in"} block w-[220px] min-w-0 overflow-hidden ${r}`}>
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={photoUrl(p.photoId, 640)} alt="Фото в чате" width={p.width} height={p.height} className="aspect-[4/3] w-full object-cover" style={{ backgroundImage: `url(${p.blur})`, backgroundSize: "cover" }} />
                       </a>
                     );
-                  }
-                  if (m.kind === "place") {
+                  } else if (m.kind === "place") {
                     const p = m.payload as { address: string; note?: string };
-                    return (
-                      <div key={m.id} className={`${seen.has(m.id) ? "" : "bubble-in"} ${bg} ${r} grid w-[230px] gap-0.5 px-3 py-2.5`}>
-                        <span className="flex items-center gap-1.5 font-medium"><Icon name="pin" size={16} />{p.address}</span>
-                        {p.note && <span className="text-sm text-mut">{p.note}</span>}
+                    bubble = (
+                      <div className={`${seen.has(m.id) ? "" : "bubble-in"} ${bg} ${r} grid w-[230px] min-w-0 gap-0.5 px-3 py-2.5`}>
+                        <span className="flex items-center gap-1.5 font-medium"><Icon name="pin" size={16} /><span className="min-w-0 break-words">{p.address}</span></span>
+                        {p.note && <span className="break-words text-sm text-mut">{p.note}</span>}
                         <a href={twoGis(p.address, city)} target="_blank" rel="noopener" className="link mt-1.5 text-sm">Открыть в 2ГИС</a>
                       </div>
                     );
-                  }
+                  } else bubble = <p className={`${seen.has(m.id) ? "" : "bubble-in"} ${bg} ${r} min-w-0 px-3 py-2 text-[15px] leading-snug break-words whitespace-pre-wrap`}>{m.body}</p>;
                   return (
-                    <p key={m.id} className={`${seen.has(m.id) ? "" : "bubble-in"} ${bg} ${r} px-3 py-2 text-[15px] leading-snug break-words whitespace-pre-wrap`}>{m.body}</p>
+                    <div key={m.id} className="flex min-w-0 max-w-full items-start">
+                      {bubble}
+                      {!mine && <button type="button" className="grid size-11 shrink-0 place-items-center text-mut hover:text-fg"
+                        aria-label="Пожаловаться на сообщение" aria-haspopup="dialog"
+                        onClick={() => { setReportSent(false); setReportId(m.id); }}><Icon name="more" size={18} /></button>}
+                    </div>
                   );
                 })}
                 <span className="px-1 pt-0.5 text-[11px] text-mut">
@@ -143,6 +151,9 @@ export function Thread({ id, me, initial, city, blocked }: { id: string; me: str
         })}
         <div ref={bottom} />
       </div>
+      {reportSent && <p role="status" className="border-t border-line px-4 py-2 text-sm">Спасибо, модератор посмотрит</p>}
+      {reportId && <MessageReport key={reportId} id={reportId} reasons={reportReasons}
+        close={() => setReportId(null)} reported={() => setReportSent(true)} />}
 
       {blocked ? (
         <p className="border-t border-line px-4 py-4 text-center text-sm text-mut">Вы ограничили переписку с этим человеком</p>

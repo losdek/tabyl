@@ -1,32 +1,41 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { after } from "next/server";
 import { and, desc, eq, ne } from "drizzle-orm";
+import { cache } from "react";
 import { getDb } from "@/db/client";
 import { favSet } from "@/server/guest-favs";
 import { ads } from "@/db/schema";
 import { attrSummary } from "@/domain/categories";
 import { cityName } from "@/domain/places";
 import { count, formatNumber, formatPrice, lastSeen, memberSince, NBSP, relativeTime, somHint } from "@/lib/format";
+import { canViewAd } from "@/server/ad-access";
 import { countView, getAd, photosFor } from "@/server/ads";
+import { REPORT_REASONS } from "@/server/moderation";
 import { sellerRating } from "@/server/reviews";
-import { currentUser, isAdmin } from "@/server/session";
-import { AdCard, Masonry, PriceSticker } from "@/ui/AdCard";
+import { currentUser } from "@/server/session";
+import { AdCard, PriceSticker } from "@/ui/AdCard";
+import { Masonry } from "@/ui/Masonry";
 import { FavButton } from "@/ui/FavButton";
 import { Header } from "@/ui/Header";
 import { Icon } from "@/ui/icons";
 import { Photo, photoUrl } from "@/ui/Photo";
-import { changeStatus, removeAd } from "./actions";
+import { ReportForm } from "@/ui/ReportForm";
+import { changeStatus, removeAd, reportAd } from "./actions";
 import { ContactBar } from "./ContactBar";
-import { ReportForm } from "./ReportForm";
+
+const loadAd = cache(async (id: string) => getAd(await getDb(), id));
 
 export async function generateMetadata(props: PageProps<"/ad/[id]">): Promise<Metadata> {
-  const ad = await getAd(await getDb(), (await props.params).id);
-  if (!ad) return {};
+  const { id } = await props.params;
+  const ad = await loadAd(id);
+  if (!ad || (ad.ad.status !== "active" && ad.ad.status !== "sold")) return { robots: { index: false } };
   const price = formatPrice(ad.ad.price, ad.ad.currency);
   return {
     title: `${ad.ad.title}, ${price}`,
     description: `${price} · ${cityName(ad.ad.city)}. ${ad.ad.description.slice(0, 140)}`,
+    alternates: { canonical: `/ad/${id}` },
     openGraph: { images: ad.photos[0] ? [{ url: photoUrl(ad.photos[0].id, 1280), width: 1280 }] : [] },
     robots: ad.ad.status === "active" ? undefined : { index: false },
   };
@@ -44,16 +53,14 @@ export default async function AdPage(props: PageProps<"/ad/[id]">) {
   const { id } = await props.params;
   const sp = await props.searchParams;
   const db = await getDb();
-  const data = await getAd(db, id);
+  const [data, user] = await Promise.all([loadAd(id), currentUser()]);
   if (!data) notFound();
   const { ad, seller, photos, category } = data;
-  const user = await currentUser();
   const mine = user?.id === ad.userId;
-  const admin = isAdmin(user);
-  if (ad.status !== "active" && ad.status !== "sold" && !mine && !admin) notFound();
-  if (!mine) await countView(db, id);
+  if (!canViewAd(ad, user)) notFound();
+  if (!mine) after(() => countView(db, id));
 
-  const [rating, similarRows, favs] = await Promise.all([
+  const [rating, similarRows] = await Promise.all([
     sellerRating(db, seller.id),
     db
       .select()
@@ -61,11 +68,13 @@ export default async function AdPage(props: PageProps<"/ad/[id]">) {
       .where(and(eq(ads.status, "active"), eq(ads.category, ad.category), eq(ads.city, ad.city), ne(ads.id, ad.id)))
       .orderBy(desc(ads.bumpedAt))
       .limit(12),
-    favSet(db, user, [ad.id]),
   ]);
-  const simPhotos = await photosFor(db, similarRows.map((a) => a.id));
+  const similarIds = similarRows.map((a) => a.id);
+  const [simPhotos, favs] = await Promise.all([
+    photosFor(db, similarIds),
+    favSet(db, user, [id, ...similarIds]),
+  ]);
   const similar = similarRows.map((a) => ({ ...a, photo: simPhotos.get(a.id)?.[0] ?? null, promoted: false }));
-  const simFavs = await favSet(db, user, similar.map((a) => a.id));
   const hint = somHint(ad.price, ad.currency);
   const promotedNow = !!ad.promotedUntil && ad.promotedUntil > new Date();
   const jsonLd = {
@@ -91,7 +100,7 @@ export default async function AdPage(props: PageProps<"/ad/[id]">) {
               <div className="no-scrollbar flex snap-x snap-mandatory overflow-x-auto md:rounded-[12px]" aria-label={`Фото, ${photos.length}`}>
                 {photos.map((p, i) => (
                   <div key={p.id} className="w-full shrink-0 snap-center">
-                    <Photo photo={p} sizes="(min-width: 768px) 700px, 100vw" priority={i === 0} alt={i === 0 ? ad.title : ""} aspect="4/3" className="max-h-[70vh]" />
+                    <Photo photo={p} sizes="(min-width: 1100px) 636px, (min-width: 768px) calc(100vw - 464px), 100vw" priority={i === 0} alt={i === 0 ? ad.title : ""} aspect="4/3" className="max-h-[70vh]" />
                   </div>
                 ))}
               </div>
@@ -191,10 +200,10 @@ export default async function AdPage(props: PageProps<"/ad/[id]">) {
           ) : ad.status === "active" ? (
             <div className="py-2">
               {typeof sp.error === "string" && <p role="alert" className="mb-2 text-sm text-danger">{sp.error}</p>}
-              <ContactBar adId={ad.id} hasPhone={!!seller.phone} />
+              <ContactBar adId={ad.id} hasPhone={!!seller.phone && !seller.bannedAt} />
               <div className="mt-4 flex items-center justify-between">
                 <span className="hidden md:inline-flex"><FavButton adId={ad.id} on={favs.has(ad.id)} /></span>
-                <ReportForm adId={ad.id} />
+                <ReportForm reasons={REPORT_REASONS.ad} reportAction={reportAd.bind(null, ad.id)} />
               </div>
             </div>
           ) : null}
@@ -206,7 +215,7 @@ export default async function AdPage(props: PageProps<"/ad/[id]">) {
             <h2 className="mb-3 px-1 text-lg font-medium">Похожие {category ? `в «${category.name}»` : ""}</h2>
             <Masonry>
               {similar.map((a) => (
-                <AdCard key={a.id} ad={a} fav={simFavs.has(a.id)} />
+                <AdCard key={a.id} ad={a} fav={favs.has(a.id)} />
               ))}
             </Masonry>
           </section>

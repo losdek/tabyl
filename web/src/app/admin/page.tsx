@@ -8,6 +8,7 @@ import { queue, recentAudit } from "@/server/moderation";
 import { recentOrders, TIERS, type Tier } from "@/server/promo";
 import { requireAdmin } from "@/server/session";
 import { Logo } from "@/ui/Logo";
+import { photoUrl } from "@/ui/Photo";
 import { approveAction, banAction, deleteMessageAction, dismissAction, refundAction, rejectAction, unbanAction } from "./actions";
 
 export const metadata: Metadata = { title: "Модерация", robots: { index: false } };
@@ -31,6 +32,9 @@ export default async function AdminPage(props: PageProps<"/admin">) {
           <Link key={k} href={`/admin?tab=${k}`} aria-current={tab === k ? "page" : undefined} className={`-mb-px border-b-2 py-2.5 ${tab === k ? "border-fg font-medium" : "border-transparent text-mut"}`}>{l}</Link>
         ))}
       </nav>
+      {tab === "queue" && sp.error === "approval" && (
+        <p role="alert" className="mb-4 text-sm text-danger">Объявление уже обработано или продавец заблокирован.</p>
+      )}
       {tab === "queue" && <Queue />}
       {tab === "users" && <Users q={typeof sp.q === "string" ? sp.q : ""} />}
       {tab === "orders" && <Orders />}
@@ -85,7 +89,11 @@ export default async function AdminPage(props: PageProps<"/admin">) {
                       <span className="text-mut"> · {relativeTime(r.createdAt)}</span>
                     </p>
                     {ad && <Link href={`/ad/${ad.id}`} className="link">{ad.title}</Link>}
-                    {msg && <p className="text-mut">Сообщение: «{msg.body.slice(0, 140)}»</p>}
+                    {msg && <>
+                      {msg.body && <p className="text-mut">Сообщение: «{msg.body.slice(0, 140)}»</p>}
+                      {msg.kind === "photo" && typeof msg.payload?.photoId === "string" &&
+                        <a href={photoUrl(msg.payload.photoId, 1280)} className="link" target="_blank" rel="noopener">Открыть фото из сообщения</a>}
+                    </>}
                     {r.targetType === "user" && <Link href={`/u/${r.targetId}`} className="link">Профиль пользователя</Link>}
                     {r.note && <p className="text-mut">{r.note}</p>}
                   </div>

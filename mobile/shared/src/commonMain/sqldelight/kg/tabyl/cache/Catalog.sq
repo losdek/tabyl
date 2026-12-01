@@ -1,0 +1,43 @@
+CREATE TABLE catalog_entry (
+    owner TEXT NOT NULL,
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    sort_order INTEGER NOT NULL,
+    PRIMARY KEY (owner, collection, id)
+);
+
+selectEntry:
+SELECT payload FROM catalog_entry
+WHERE owner = ? AND collection = ? AND id = ?;
+
+selectCollection:
+SELECT payload FROM catalog_entry
+WHERE owner = ? AND collection = ?
+ORDER BY sort_order DESC, id ASC;
+
+saveEntry:
+INSERT OR REPLACE INTO catalog_entry(owner, collection, id, payload, sort_order)
+VALUES (?, ?, ?, ?, ?);
+
+removeEntry:
+DELETE FROM catalog_entry
+WHERE owner = ? AND collection = ? AND id = ?;
+
+removeListing:
+DELETE FROM catalog_entry WHERE owner = ? AND id = ?;
+
+removeCollection:
+DELETE FROM catalog_entry WHERE owner = ? AND collection = ?;
+
+removeOwner:
+DELETE FROM catalog_entry WHERE owner = ?;
+
+trimViewed:
+DELETE FROM catalog_entry
+WHERE owner = :owner AND collection = 'viewed' AND id NOT IN (
+    SELECT id FROM catalog_entry
+    WHERE owner = :owner AND collection = 'viewed'
+    ORDER BY sort_order DESC, id ASC
+    LIMIT 30
+);

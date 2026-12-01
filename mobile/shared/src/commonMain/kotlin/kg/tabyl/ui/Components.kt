@@ -163,7 +163,7 @@ fun Heart(on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, size:
 }
 
 @Composable
-fun AdCard(ad: Card, photoUrl: (String) -> String, fav: Boolean, onFav: () -> Unit, cityName: (String) -> String, onOpen: () -> Unit, modifier: Modifier = Modifier, square: Boolean = false) {
+fun AdCard(ad: Card, photoUrl: (String) -> String, fav: Boolean, onFav: (() -> Unit)?, cityName: (String) -> String, onOpen: () -> Unit, modifier: Modifier = Modifier, square: Boolean = false) {
     Column(modifier.press(onOpen, ad.title)) {
         Box(Modifier.clip(RoundedCornerShape(14.dp)).background(T.field)) {
             val ratio = ad.photo?.let { p -> if (square || p.height == 0) 1f else (p.width.toFloat() / p.height).coerceIn(0.75f, 1.5f) } ?: (4f / 3f)
@@ -181,7 +181,7 @@ fun AdCard(ad: Card, photoUrl: (String) -> String, fav: Boolean, onFav: () -> Un
         Text(ad.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (ad.promoted) 0.dp else 8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${cityName(ad.city)} · ${relativeTime(ad.bumpedAt)}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Heart(fav, onFav)
+            if (onFav != null) Heart(fav, onFav)
         }
     }
 }
@@ -193,7 +193,7 @@ fun AdCard(ad: Card, photoUrl: (String) -> String, fav: Boolean, onFav: () -> Un
 @Composable
 fun Feed(
     items: List<Card>, favs: Set<String>, photoUrl: (String) -> String, cityName: (String) -> String,
-    onOpen: (Card) -> Unit, onFav: (Card) -> Unit, onMore: (() -> Unit)?, modifier: Modifier = Modifier,
+    onOpen: (Card) -> Unit, onFav: ((Card) -> Unit)?, onMore: (() -> Unit)?, modifier: Modifier = Modifier,
     state: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
     contentPadding: PaddingValues = PaddingValues(12.dp),
     header: (androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope.() -> Unit)? = null,
@@ -208,7 +208,7 @@ fun Feed(
     ) {
         header?.invoke(this)
         items(items, key = { it.id }) { ad ->
-            AdCard(ad, photoUrl, ad.id in favs, { onFav(ad) }, cityName, { onOpen(ad) }, Modifier.animateItem())
+            AdCard(ad, photoUrl, ad.id in favs, onFav?.let { toggle -> { toggle(ad) } }, cityName, { onOpen(ad) }, Modifier.animateItem())
         }
         item(span = StaggeredGridItemSpan.FullLine) { Spacer(Modifier.height(80.dp)) }
     }

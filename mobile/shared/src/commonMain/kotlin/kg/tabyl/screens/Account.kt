@@ -26,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,10 +40,11 @@ import kg.tabyl.AppState
 import kg.tabyl.Prefs
 import kg.tabyl.Route
 import kg.tabyl.data.ApiException
-import kg.tabyl.data.Card
+import kg.tabyl.data.MyAds
 import kg.tabyl.data.count
 import kg.tabyl.data.formatPhone
 import kg.tabyl.data.formatPrice
+import kg.tabyl.data.relativeTime
 import kg.tabyl.ui.Btn
 import kg.tabyl.ui.CategoryPill
 import kg.tabyl.ui.Divider
@@ -57,6 +57,7 @@ import kg.tabyl.ui.Kind
 import kg.tabyl.ui.T
 import kg.tabyl.ui.TopBar
 import kg.tabyl.ui.press
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -118,7 +119,6 @@ fun LoginScreen(app: AppState, r: Route.Login) {
                     }
                     ErrorLine(error)
                     Btn(if (busy) "Отправляем код…" else "Получить код", { send() }, Modifier.fillMaxWidth(), enabled = !busy)
-                    Btn(if (register) "Зарегистрироваться через Google" else "Войти через Google", { error = "Вход через Google пока не работает. Войдите по номеру телефона" }, Modifier.fillMaxWidth(), kind = Kind.Field)
                     Text(
                         if (register) "Уже есть аккаунт? Войти" else "Впервые на Табыле? Зарегистрироваться",
                         style = MaterialTheme.typography.bodySmall.copy(color = T.fg), modifier = Modifier.align(Alignment.CenterHorizontally).press({ register = !register }).padding(8.dp),
@@ -152,13 +152,20 @@ private val STATUS = mapOf("active" to "Опубликовано", "pending" to 
 @Composable
 fun ProfileScreen(app: AppState) {
     val me = app.me
+    val scope = rememberCoroutineScope()
     if (me == null) {
         Column(Modifier.fillMaxSize().padding(8.dp)) {
             Island(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Профиль", style = MaterialTheme.typography.titleLarge)
-                    Text("Войдите, чтобы подавать объявления, писать продавцам и видеть избранное на всех устройствах.", style = MaterialTheme.typography.bodySmall)
-                    Btn("Войти или зарегистрироваться", { app.go(Route.Login(register = true)) }, Modifier.fillMaxWidth())
+                    if (app.hasSession) {
+                        Text("Подключитесь к интернету, чтобы открыть профиль.", style = MaterialTheme.typography.bodySmall)
+                        Btn("Обновить", { scope.launch { app.refreshMe() } }, Modifier.fillMaxWidth())
+                        Btn("Выйти", app::signOut, Modifier.fillMaxWidth(), kind = Kind.Field)
+                    } else {
+                        Text("Войдите, чтобы подавать объявления, писать продавцам и видеть избранное на всех устройствах.", style = MaterialTheme.typography.bodySmall)
+                        Btn("Войти или зарегистрироваться", { app.go(Route.Login(register = true)) }, Modifier.fillMaxWidth())
+                    }
                 }
             }
             Gap(10.dp)
@@ -166,12 +173,24 @@ fun ProfileScreen(app: AppState) {
         }
         return
     }
-    val mine = remember { mutableStateListOf<Card>() }
+    var myAds by remember(me.id) { mutableStateOf<MyAds?>(null) }
+    var adsFailed by remember(me.id) { mutableStateOf(false) }
     var name by remember { mutableStateOf(me.name) }
     var city by remember { mutableStateOf(me.city) }
     var msg by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(me.id) { runCatching { app.api.myAds() }.onSuccess { mine.clear(); mine.addAll(it.items) } }
+    suspend fun loadListings() {
+        adsFailed = false
+        try {
+            myAds = app.api.myAds()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            adsFailed = true
+        }
+    }
+    LaunchedEffect(me.id) { loadListings() }
+    val mine = myAds?.items.orEmpty()
+    val moderation = myAds?.moderation.orEmpty()
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Island(Modifier.fillMaxWidth()) {
@@ -181,13 +200,34 @@ fun ProfileScreen(app: AppState) {
                 Text("Как вас видят покупатели", style = MaterialTheme.typography.bodySmall.copy(color = T.fg), modifier = Modifier.press({ app.go(Route.Seller(me.id)) }).padding(vertical = 6.dp))
             }
         }
+        if (moderation.isNotEmpty()) Island(Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Уведомления модерации", style = MaterialTheme.typography.titleMedium)
+                moderation.forEach { event ->
+                    Column(Modifier.fillMaxWidth().press({ app.go(Route.Ad(event.adId)) }).padding(vertical = 8.dp)) {
+                        Text(if (event.decision == "approved") "Объявление одобрено" else "Объявление отклонено", style = MaterialTheme.typography.titleSmall)
+                        Text(event.title, style = MaterialTheme.typography.bodyMedium)
+                        event.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Text(relativeTime(event.createdAt), style = MaterialTheme.typography.bodySmall, color = T.mut)
+                    }
+                    Divider()
+                }
+            }
+        }
         Island(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Мои объявления", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     Text("Подать новое", style = MaterialTheme.typography.bodySmall.copy(color = T.fg), modifier = Modifier.press({ app.go(Route.Post()) }).padding(6.dp))
                 }
-                if (mine.isEmpty()) Text("Пока ничего. Первое объявление публикуется за пару минут.", style = MaterialTheme.typography.bodySmall)
+                if (adsFailed) {
+                    ErrorLine("Не удалось загрузить объявления")
+                    Btn("Повторить", { scope.launch { loadListings() } }, kind = Kind.Field)
+                } else if (myAds == null) {
+                    Text("Загружаем…", style = MaterialTheme.typography.bodySmall)
+                } else if (mine.isEmpty()) {
+                    Text("Пока ничего. Первое объявление публикуется за пару минут.", style = MaterialTheme.typography.bodySmall)
+                }
                 mine.forEach { a ->
                     Row(Modifier.fillMaxWidth().press({ app.go(Route.Ad(a.id)) }).padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(60.dp).clip(RoundedCornerShape(10.dp)).background(T.field)) {
@@ -225,7 +265,7 @@ fun ProfileScreen(app: AppState) {
                 msg?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(color = if (it == "Сохранено") T.ok else T.danger)) }
             }
         }
-        Btn("Выйти", { scope.launch { app.signOut() } }, Modifier.fillMaxWidth(), kind = Kind.Field)
+        Btn("Выйти", app::signOut, Modifier.fillMaxWidth(), kind = Kind.Field)
         Gap(12.dp)
     }
 }

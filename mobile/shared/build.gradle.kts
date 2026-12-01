@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.sqldelight)
 }
 
 kotlin {
@@ -31,6 +32,7 @@ kotlin {
             implementation(libs.coil.ktor)
             implementation(libs.serialization.json)
             implementation(libs.coroutines.core)
+            implementation(libs.sqldelight.runtime)
         }
         androidMain.dependencies {
             implementation(libs.ktor.okhttp)
@@ -38,9 +40,20 @@ kotlin {
             implementation(libs.activity.compose)
             implementation(libs.browser)
             implementation(libs.exifinterface)
+            implementation(libs.sqldelight.android)
+            implementation(libs.datastore.preferences)
         }
         iosMain.dependencies {
             implementation(libs.ktor.darwin)
+            implementation(libs.sqldelight.native)
+        }
+    }
+}
+
+sqldelight {
+    databases {
+        register("CatalogDatabase") {
+            packageName.set("kg.tabyl.cache")
         }
     }
 }

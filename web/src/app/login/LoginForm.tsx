@@ -20,7 +20,7 @@ function GoogleButton({ next, label }: { next: string; label: string }) {
   );
 }
 
-export function LoginForm({ next, initialMode }: { next: string; initialMode: Mode }) {
+export function LoginForm({ next, initialMode, googleAvailable }: { next: string; initialMode: Mode; googleAvailable: boolean }) {
   const [state, action, pending] = useActionState<LoginState, FormData>(loginAction, { step: "phone", mode: initialMode, phone: "", name: "", next });
   const [mode, setMode] = useState<Mode>(initialMode);
   const register = mode === "register";
@@ -88,8 +88,12 @@ export function LoginForm({ next, initialMode }: { next: string; initialMode: Mo
         <button name="intent" value="send" disabled={pending} className="h-12 rounded-[12px] bg-ink font-medium text-on-ink transition active:scale-[0.98] disabled:opacity-60">
           {pending ? "Отправляем код…" : "Получить код"}
         </button>
-        <div className="flex items-center gap-3 text-xs text-mut"><span className="h-px flex-1 bg-line" />или<span className="h-px flex-1 bg-line" /></div>
-        <GoogleButton next={next} label={register ? "Зарегистрироваться через Google" : "Войти через Google"} />
+        {googleAvailable && (
+          <>
+            <div className="flex items-center gap-3 text-xs text-mut"><span className="h-px flex-1 bg-line" />или<span className="h-px flex-1 bg-line" /></div>
+            <GoogleButton next={next} label={register ? "Зарегистрироваться через Google" : "Войти через Google"} />
+          </>
+        )}
         <p className="text-center text-sm text-mut">
           {register ? "Уже есть аккаунт? " : "Впервые на Табыле? "}
           <button type="button" onClick={() => setMode(register ? "login" : "register")} className="pseudo text-fg">

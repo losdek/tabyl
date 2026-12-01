@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DB } from "@/db/client";
 import { freshDb } from "./helpers";
-import { AuthError, requestCode, userForToken, verifyCode, type CodeSender } from "@/server/auth-core";
+import { AuthError, requestCode, userForGoogle, userForToken, verifyCode, type CodeSender } from "@/server/auth-core";
+import { loginDestination } from "@/lib/login-destination";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
 
@@ -14,7 +15,61 @@ beforeEach(async () => {
   db = await freshDb();
 });
 
+it("keeps post-login destinations within Tabyl", () => {
+  expect(loginDestination("/search?city=osh#results")).toBe("/search?city=osh#results");
+  for (const path of [undefined, "https://elsewhere.invalid", "//elsewhere.invalid", "/\\elsewhere.invalid", "/a/..//elsewhere.invalid"]) {
+    expect(loginDestination(path)).toBe("/");
+  }
+});
+
+it("links Google to the signed-in phone account without switching or replacing an account", async () => {
+  const [owner, other] = await db.insert(users).values([
+    { id: "owner", phone: "+996700101010" },
+    { id: "other", phone: "+996700101011" },
+  ]).returning();
+  const provider = { sub: "google-owner", email: "seller@example.invalid" };
+  expect(await userForGoogle(db, provider, owner)).toMatchObject({ id: owner.id, phone: owner.phone, googleSub: provider.sub });
+  expect(await userForGoogle(db, provider)).toMatchObject({ id: owner.id });
+  await expect(userForGoogle(db, provider, other)).rejects.toMatchObject({ code: "google_link" });
+  await expect(userForGoogle(db, { sub: "another-google" }, owner)).rejects.toMatchObject({ code: "google_link" });
+  expect(await userForGoogle(db, { sub: "new-google" })).toMatchObject({ phone: null, googleSub: "new-google" });
+});
+
 describe("phone sign-in", () => {
+  it("requires production SMS settings and rejects undelivered codes", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("TABYL_E2E", undefined);
+    vi.stubEnv("TABYL_SECRET", "test-secret-with-at-least-32-characters");
+    vi.stubEnv("TABYL_SMS_WEBHOOK_TOKEN", "test-webhook-token");
+    vi.stubEnv("TABYL_SMS_WEBHOOK_URL", undefined);
+    const fetchSms = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchSms);
+    try {
+      await expect(requestCode(db, "700000005")).rejects.toMatchObject({ code: "sms_unavailable" });
+      vi.stubEnv("TABYL_SMS_WEBHOOK_URL", "http://sms.example.invalid");
+      await expect(requestCode(db, "700000005")).rejects.toMatchObject({ code: "sms_unavailable" });
+      expect(fetchSms).not.toHaveBeenCalled();
+
+      const url = "https://sms.example.invalid/send";
+      vi.stubEnv("TABYL_SMS_WEBHOOK_URL", url);
+      fetchSms.mockResolvedValueOnce(new Response(null, { status: 502 }));
+      await expect(requestCode(db, "700000005")).rejects.toMatchObject({ code: "sms_unavailable" });
+      const failedCode = JSON.parse(String(fetchSms.mock.calls[0][1]?.body)).code;
+      await expect(verifyCode(db, "700000005", failedCode)).rejects.toMatchObject({ code: "no_code" });
+      fetchSms.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await requestCode(db, "700000005");
+      const [endpoint, options] = fetchSms.mock.calls[1];
+      expect(String(endpoint)).toBe(url);
+      expect(options).toMatchObject({ method: "POST", redirect: "error", headers: { Authorization: "Bearer test-webhook-token" } });
+      const { code } = JSON.parse(String(options?.body));
+      expect(code).toMatch(/^\d{6}$/);
+      await expect(verifyCode(db, "700000005", code)).resolves.toHaveProperty("token");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("signs in with the right code and creates one user per phone", async () => {
     await requestCode(db, "0700 123 456", send);
     const s = await verifyCode(db, "+996700123456", last);

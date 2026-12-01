@@ -9,13 +9,12 @@ export const SESSION_COOKIE = "tabyl_s";
 
 /** Current user from the web cookie or an app bearer token; cached per request. */
 export const currentUser = cache(async (): Promise<User | null> => {
-  const db = await getDb();
   const jar = await cookies();
   const fromCookie = jar.get(SESSION_COOKIE)?.value;
-  if (fromCookie) return userForToken(db, fromCookie);
+  if (fromCookie) return userForToken(await getDb(), fromCookie);
   const auth = (await headers()).get("authorization");
   const bearer = auth?.startsWith("Bearer ") ? auth.slice(7) : null;
-  return userForToken(db, bearer);
+  return bearer ? userForToken(await getDb(), bearer) : null;
 });
 
 export async function requireUser(next = "/"): Promise<User> {

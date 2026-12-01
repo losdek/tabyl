@@ -32,6 +32,8 @@ data class Card(
 
 @Serializable data class AdsPage(val items: List<Card>, val nextCursor: String? = null, val favorites: List<String> = emptyList())
 @Serializable data class Items(val items: List<Card>)
+@Serializable data class ModerationNotice(val id: String, val adId: String, val title: String, val decision: String, val reason: String? = null, val createdAt: String)
+@Serializable data class MyAds(val items: List<Card>, val moderation: List<ModerationNotice> = emptyList())
 
 @Serializable data class Rating(val avg: Double? = null, val count: Int = 0)
 @Serializable data class PublicUser(val id: String, val name: String = "", val city: String = "bishkek", val createdAt: String, val lastSeenAt: String)

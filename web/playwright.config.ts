@@ -27,6 +27,8 @@ export default defineConfig({
       TABYL_STORAGE_DIR: ".data/e2e-storage",
       TABYL_ADMIN_PHONES: "+996700999999",
       TABYL_ORIGIN: `http://localhost:${PORT}`,
+      GOOGLE_CLIENT_ID: "",
+      GOOGLE_CLIENT_SECRET: "",
     },
   },
 });

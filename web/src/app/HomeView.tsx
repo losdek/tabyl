@@ -7,7 +7,6 @@ import { count, formatNumber, NBSP } from "@/lib/format";
 import { countByCategory, countNewToday, mixPromoted, myAds, promotedAds, searchAds } from "@/server/ads";
 import { filtersToQuery, parseFilters } from "@/server/filters";
 import { favSet } from "@/server/guest-favs";
-import { cardJSON } from "@/server/serialize";
 import { currentUser } from "@/server/session";
 import { AdCard } from "@/ui/AdCard";
 import { Feed } from "@/ui/Feed";
@@ -57,7 +56,7 @@ export async function HomeView({ sp }: { sp: Record<string, string | string[] | 
   return (
     <>
       <Header isHome signedIn={!!user} filtersHref={`/search?${filtersToQuery(f)}#filters`} />
-      <main id="results" className="mx-auto grid max-w-[1280px] gap-2.5 px-2 pt-2.5 md:gap-4 md:px-4 md:pt-4">
+      <main id="results" className="mx-auto grid max-w-[1280px] grid-cols-1 gap-2.5 px-2 pt-2.5 md:gap-4 md:px-4 md:pt-4">
         <Island className="flex flex-col gap-4 md:flex-row md:items-center md:gap-6">
           <span className="grid size-16 shrink-0 place-items-center rounded-full bg-sun text-on-sun"><Icon name="shield" size={34} /></span>
           <div className="flex-1">
@@ -128,7 +127,7 @@ export async function HomeView({ sp }: { sp: Record<string, string | string[] | 
             <AllLink href={`/search?${filtersToQuery(f)}`} />
           </div>
           {items.length ? (
-            <Feed key={cursor ?? "first"} initial={items.map(cardJSON)} favs={[...favs]} nextCursor={page.nextCursor} query={filtersToQuery(f)} />
+            <Feed key={cursor ?? "first"} initial={items} favs={favs} nextCursor={page.nextCursor} query={filtersToQuery(f)} />
           ) : (
             <p className="px-1 py-10 text-center text-mut">Пока пусто — станьте первым, кто подаст объявление {city}.</p>
           )}

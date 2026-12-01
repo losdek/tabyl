@@ -18,7 +18,7 @@ export function ContactBar({ adId, hasPhone }: { adId: string; hasPhone: boolean
       else if ("phone" in r) {
         setPhone(r.phone);
         then?.(r.phone);
-      }
+      } else router.refresh();
     });
 
   return (

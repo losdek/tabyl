@@ -14,6 +14,7 @@ const rubik = localFont({
   ],
   variable: "--font-rubik",
   display: "swap",
+  preload: false,
   adjustFontFallback: "Arial",
 });
 

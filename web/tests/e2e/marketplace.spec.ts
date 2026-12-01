@@ -89,7 +89,7 @@ test.describe.serial("marketplace", () => {
     await b.getByRole("button", { name: "Написать", exact: true }).click();
     await b.waitForURL(/\/chats\/.+/);
     const chatUrl = new URL(b.url()).pathname;
-    await b.getByLabel("Сообщение").fill("Здравствуйте! Ещё продаёте?");
+    await b.getByRole("textbox", { name: "Сообщение", exact: true }).fill("Здравствуйте! Ещё продаёте?");
     await b.getByRole("button", { name: "Отправить", exact: true }).click();
     await expect(b.getByText("Здравствуйте! Ещё продаёте?")).toBeVisible();
 
@@ -97,7 +97,7 @@ test.describe.serial("marketplace", () => {
     await expect(s.getByText("Здравствуйте! Ещё продаёте?")).toBeVisible();
     await s.goto(chatUrl);
     await expect(b.getByText("· прочитано")).toBeVisible();
-    await s.getByLabel("Сообщение").fill("Да, приезжайте после шести");
+    await s.getByRole("textbox", { name: "Сообщение", exact: true }).fill("Да, приезжайте после шести");
     await s.getByRole("button", { name: "Отправить", exact: true }).click();
     await expect(b.getByText("Да, приезжайте после шести")).toBeVisible(); // arrives without reload
 
@@ -148,7 +148,7 @@ test.describe.serial("marketplace", () => {
     await expect(a.getByText("Жалобы 0")).toBeVisible();
 
     await b.goto(adUrl);
-    await expect(b.getByRole("heading", { name: "Здесь ничего нет" })).toBeVisible();
+    await expect(b.getByRole("heading", { name: "Страница не найдена" })).toBeVisible();
 
     await a.goto("/admin?tab=users&q=700100200");
     await a.getByPlaceholder("Причина").fill("Мошенничество");

@@ -1,6 +1,7 @@
 package kg.tabyl
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -12,9 +13,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
+import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import app.cash.sqldelight.db.SqlDriver
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.okhttp.OkHttp
@@ -22,6 +30,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
+import kg.tabyl.cache.CatalogDatabase
 
 /** Set once from MainActivity. */
 @SuppressLint("StaticFieldLeak")
@@ -38,6 +48,9 @@ actual object Prefs {
 }
 
 actual fun httpClient(config: HttpClientConfig<*>.() -> Unit): HttpClient = HttpClient(OkHttp, config)
+
+internal actual fun catalogDriver(): SqlDriver =
+    AndroidSqliteDriver(CatalogDatabase.Schema, AndroidPlatform.context, "tabyl-catalog.db")
 
 actual fun openUrl(url: String) {
     val ctx = AndroidPlatform.context
@@ -86,8 +99,58 @@ actual fun rememberPhotoPicker(max: Int, onPicked: (List<ByteArray>) -> Unit): (
             if (b != null) onPicked(listOf(b))
         }
     }
-    val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-    return remember { { n: Int -> if (n <= 1) one.launch(req) else many.launch(req) } }
+    return remember(max, one, many) {
+        { remaining: Int ->
+            val request = PickVisualMediaRequest.Builder()
+                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            if (remaining <= 1) {
+                one.launch(request.build())
+            } else {
+                many.launch(request.setMaxItems(minOf(remaining, max)).setOrderedSelection(true).build())
+            }
+        }
+    }
+}
+
+class TabylCameraProvider : FileProvider()
+
+@Composable
+actual fun rememberCameraCapture(onPicked: (ByteArray) -> Unit, onError: (String) -> Unit): (() -> Unit)? {
+    val context = AndroidPlatform.context
+    val directory = remember { File(context.cacheDir, "tabyl-camera") }
+    val scope = rememberCoroutineScope()
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val file = pending?.let { File(directory, it) } ?: return@rememberLauncherForActivityResult
+        pending = null
+        if (!saved) {
+            file.delete()
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val photo = withContext(Dispatchers.IO) {
+                try {
+                    shrink(context, Uri.fromFile(file))
+                } finally {
+                    file.delete()
+                }
+            }
+            if (photo != null) onPicked(photo) else onError("Не удалось обработать фото")
+        }
+    }
+    return capture@{
+        if (pending != null) return@capture
+        try {
+            directory.mkdirs()
+            val file = File.createTempFile("photo-", ".jpg", directory)
+            pending = file.name
+            launcher.launch(FileProvider.getUriForFile(context, "${context.packageName}.camera", file))
+        } catch (e: Exception) {
+            pending?.let { File(directory, it).delete() }
+            pending = null
+            onError(if (e is ActivityNotFoundException) "Камера недоступна" else "Не удалось открыть камеру")
+        }
+    }
 }
 
 @Composable

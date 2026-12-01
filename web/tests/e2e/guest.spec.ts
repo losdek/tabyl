@@ -1,6 +1,21 @@
 import { expect, test } from "@playwright/test";
 import { signIn } from "./helpers";
 
+test.describe("error pages without JavaScript", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("missing pages, listings, sellers and categories return 404 and link back to search", async ({ page }) => {
+    for (const route of ["/missing-tabyl-page", "/ad/nonexistent", "/u/nonexistent", "/c/nonexistent"]) {
+      expect((await page.goto(route))?.status()).toBe(404);
+      await expect(page).toHaveURL(route);
+      await expect(page.getByRole("heading", { name: "Страница не найдена" })).toBeVisible();
+      await expect(page.locator('meta[name="robots"][content*="noindex"]').first()).toBeAttached();
+    }
+    await page.getByRole("link", { name: "К поиску объявлений" }).click();
+    await expect(page).toHaveURL(/\/search$/);
+  });
+});
+
 test("guest favourites live in a cookie and move into the account on registration", async ({ page, browser }) => {
   // a seller posts something to favourite
   const s = await browser.newContext();
@@ -49,7 +64,10 @@ test("login page: back button and Google without keys", async ({ page }) => {
   await page.getByRole("button", { name: "Назад" }).click();
   await expect(page).toHaveURL(/\/rules$/);
   await page.goto("/login");
-  await page.getByRole("link", { name: "Войти через Google" }).click();
+  await expect(page.getByRole("link", { name: /Google/ })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Регистрация" }).click();
+  await expect(page.getByRole("link", { name: /Google/ })).toHaveCount(0);
+  await page.goto("/auth/google");
   await expect(page.getByText("Вход через Google пока не работает")).toBeVisible();
 });
 
@@ -59,4 +77,20 @@ test("search suggests as you type and updates results in place", async ({ page }
   await box.fill("крес");
   await expect(page.getByRole("option", { name: /Кресло-качалка из ротанга/ })).toBeVisible();
   await expect(page).toHaveURL(/q=%D0%BA%D1%80%D0%B5%D1%81|q=крес/);
+});
+
+test("home category shelves scroll within the phone viewport", async ({ page }) => {
+  await signIn(page, "+996700200301", "/profile");
+  for (const title of ["Торшер с абажуром", "Кухонный стеллаж", "Письменный стол"]) {
+    const response = await page.request.post("/api/v1/ads", {
+      data: { category: "home", title, price: 2500, currency: "KGS", city: "osh", attrs: { type: "Мебель" } },
+    });
+    expect(response.status()).toBe(201);
+  }
+  await page.goto("/?city=osh");
+  const shelf = page.locator("main section").filter({ has: page.getByRole("heading", { name: /^Дом и сад/ }) });
+  await expect(shelf.getByRole("link", { name: /Торшер с абажуром/ })).toBeAttached();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
+  const carousel = shelf.locator(".overflow-x-auto");
+  expect(await carousel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeGreaterThan(0);
 });

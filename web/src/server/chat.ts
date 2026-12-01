@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { DB } from "@/db/client";
 import { adPhotos, ads, blocks, conversations, messages, users } from "@/db/schema";
 import { uuid } from "@/lib/ids";
@@ -53,10 +54,15 @@ export async function conversationFor(db: DB, id: string, userId: string) {
   return c;
 }
 
-export type Outgoing =
-  | { kind: "text"; body: string }
-  | { kind: "photo"; photoId: string; body?: string }
-  | { kind: "place"; address: string; note?: string; lat?: number; lon?: number };
+export const outgoingMessageSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), body: z.string() }),
+  z.object({ kind: z.literal("photo"), photoId: z.string(), body: z.string().nullish() }),
+  z.object({
+    kind: z.literal("place"), address: z.string(), note: z.string().nullish(),
+    lat: z.number().optional(), lon: z.number().optional(),
+  }),
+]);
+export type Outgoing = z.input<typeof outgoingMessageSchema>;
 
 export async function sendMessage(db: DB, conversationId: string, senderId: string, m: Outgoing, now = new Date()) {
   const c = await conversationFor(db, conversationId, senderId);

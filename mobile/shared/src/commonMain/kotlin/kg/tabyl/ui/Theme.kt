@@ -28,7 +28,7 @@ data class Tokens(
 )
 
 val Light = Tokens(
-    page = Color(0xFFEDE6D7), bg = Color(0xFFFBF7EE), fg = Color(0xFF1D1A12), mut = Color(0xFF6F6857),
+    page = Color(0xFFEDE6D7), bg = Color(0xFFFBF7EE), fg = Color(0xFF1D1A12), mut = Color(0xFF6A6252),
     line = Color(0xFFE9E1CF), field = Color(0xFFF1EBDD), card = Color(0xFFFFFFFF), ink = Color(0xFF1D1A12),
     onInk = Color(0xFFFBF7EE), sun = Color(0xFFFFD43B), onSun = Color(0xFF1D1A12), mine = Color(0xFFFFEDA6),
     danger = Color(0xFFB3321A), ok = Color(0xFF1F7A4D),

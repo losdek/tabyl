@@ -45,9 +45,12 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import kg.tabyl.data.Api
+import kg.tabyl.data.ApiException
 import kg.tabyl.data.Card
 import kg.tabyl.data.Meta
+import kg.tabyl.data.OfflineCatalog
 import kg.tabyl.data.User
+import kg.tabyl.data.asCard
 import kg.tabyl.screens.AdScreen
 import kg.tabyl.screens.ChatScreen
 import kg.tabyl.screens.ChatsScreen
@@ -56,16 +59,21 @@ import kg.tabyl.screens.HomeScreen
 import kg.tabyl.screens.LoginScreen
 import kg.tabyl.screens.PostScreen
 import kg.tabyl.screens.ProfileScreen
+import kg.tabyl.screens.RecentScreen
 import kg.tabyl.screens.PromoteScreen
 import kg.tabyl.screens.SearchScreen
 import kg.tabyl.screens.SellerScreen
 import kg.tabyl.screens.TestPayScreen
 import kg.tabyl.ui.Icons
+import kg.tabyl.ui.Empty
 import kg.tabyl.ui.T
 import kg.tabyl.ui.TabylTheme
 import kg.tabyl.ui.press
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface Route {
     data object Home : Route
@@ -74,6 +82,7 @@ sealed interface Route {
     data class Login(val next: Route? = null, val register: Boolean = false) : Route
     data class Post(val editId: String? = null) : Route
     data object Favorites : Route
+    data object Recent : Route
     data object Chats : Route
     data class Chat(val id: String) : Route
     data object Profile : Route
@@ -84,10 +93,18 @@ sealed interface Route {
 
 /** Everything screens share: the API, reference data, the session and favourites. */
 class AppState(val api: Api, private val scope: CoroutineScope) {
+    val catalog = OfflineCatalog
+    private val guestOwner = "${api.baseUrl}/guest"
+    var catalogOwner by mutableStateOf(currentCatalogOwner())
+        private set
+    var hasSession by mutableStateOf(api.token != null)
+        private set
     var meta by mutableStateOf<Meta?>(null)
     var me by mutableStateOf<User?>(null)
     var unread by mutableStateOf(0)
-    var favs by mutableStateOf(Prefs.get("guestFavs")?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet())
+    var favs by mutableStateOf(if (hasSession) emptySet() else guestFavorites())
+    private val savingFavorites = mutableSetOf<String>()
+    private val favoritesLock = Mutex()
     val stack = mutableStateListOf<Route>(Route.Home)
     var forward by mutableStateOf(true)
     var toast by mutableStateOf<String?>(null)
@@ -124,47 +141,145 @@ class AppState(val api: Api, private val scope: CoroutineScope) {
     fun photo(id: String) = api.photoUrl(id)
     fun cityName(slug: String) = meta?.cityName(slug) ?: slug
 
+    private fun currentCatalogOwner(): String? =
+        if (api.token == null) guestOwner else api.accountId?.let { "${api.baseUrl}/account/$it" }
+
+    private fun guestFavorites(): Set<String> =
+        Prefs.get("guestFavs").orEmpty().split(",").filter { it.isNotBlank() }.toSet()
+
     suspend fun refreshMe() {
-        if (api.token == null) return
-        runCatching { api.me() }.onSuccess { me = it.user; unread = it.unread }.onFailure { if ((it as? kg.tabyl.data.ApiException)?.status == 401) api.logout() }
+        val token = api.token ?: return
+        try {
+            val profile = api.me()
+            if (api.token != token) return
+            if (api.accountId != profile.user.id) api.bindAccount(token, profile.user.id)
+            if (api.token != token) return
+            catalogOwner = currentCatalogOwner()
+            me = profile.user
+            unread = profile.unread
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ApiException) {
+            if (error.status == 401) forgetSession(token)
+        } catch (_: Exception) {
+            // Keep the cache for the saved account while the network is unavailable.
+        }
     }
 
     fun mergeFavs(ids: Collection<String>) {
         favs = favs + ids
     }
 
+    suspend fun loadFavorites(): List<Card> = favoritesLock.withLock {
+        val owner = catalogOwner
+        val token = api.token
+        val cards = if (token != null) {
+            try {
+                api.favorites().items
+            } catch (error: ApiException) {
+                if (error.status == 401) forgetSession(token)
+                throw error
+            }
+        } else {
+            guestFavorites().mapNotNull { id ->
+                try {
+                    api.ad(id).asCard()
+                } catch (error: ApiException) {
+                    if (error.status != 404) throw error
+                    catalog.remove(owner, id)
+                    null
+                }
+            }
+        }
+        if (token != api.token || owner != catalogOwner) return@withLock emptyList()
+        if (token != null) favs = cards.map { it.id }.toSet()
+        catalog.replaceFavorites(owner, cards)
+        cards
+    }
+
     /** Favourites work without an account; on sign-in they move into it. */
     fun toggleFav(card: Card) {
+        val owner = catalogOwner
+        val token = api.token
+        if (token != null && !savingFavorites.add(card.id)) return
         val on = card.id !in favs
         favs = if (on) favs + card.id else favs - card.id
-        if (!signedIn) {
+        if (token == null) {
             Prefs.set("guestFavs", favs.joinToString(","))
+            scope.launch { favoritesLock.withLock { catalog.setFavorite(owner, card, on) } }
             return
         }
         scope.launch {
-            runCatching { api.toggleFavorite(card.id) }.onSuccess { real -> favs = if (real) favs + card.id else favs - card.id }
-                .onFailure { favs = if (on) favs - card.id else favs + card.id; toast = "Нет связи — не сохранилось" }
+            try {
+                favoritesLock.withLock {
+                    if (api.token != token) return@withLock
+                    val saved = api.toggleFavorite(card.id)
+                    if (api.token != token) return@withLock
+                    favs = if (saved) favs + card.id else favs - card.id
+                    catalog.setFavorite(owner, card, saved)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (api.token == token) {
+                    favs = if (on) favs - card.id else favs + card.id
+                    toast = "Не удалось изменить избранное"
+                }
+            } finally {
+                savingFavorites.remove(card.id)
+            }
         }
     }
 
     suspend fun onSignedIn(user: User) {
+        hasSession = true
+        catalogOwner = currentCatalogOwner()
         me = user
-        val guest = Prefs.get("guestFavs")?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
-        if (guest.isNotEmpty()) {
-            val existing = runCatching { api.favorites().items.map { it.id }.toSet() }.getOrDefault(emptySet())
-            guest.filter { it !in existing }.forEach { runCatching { api.toggleFavorite(it) } }
-            Prefs.set("guestFavs", null)
+        favs = emptySet()
+        try {
+            val guest = guestFavorites()
+            if (guest.isNotEmpty()) {
+                val existing = api.favorites().items.map { it.id }.toSet()
+                guest.filter { it !in existing }.forEach { api.toggleFavorite(it) }
+                Prefs.set("guestFavs", null)
+                catalog.replaceFavorites(guestOwner, emptyList())
+            }
+            loadFavorites()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Keep guest favourites for a future successful transfer.
         }
-        favs = runCatching { api.favorites().items.map { it.id }.toSet() }.getOrDefault(favs)
         refreshMe()
     }
 
-    suspend fun signOut() {
-        api.logout()
+    private suspend fun forgetSession(expected: String): Boolean {
+        val owner = catalogOwner
+        val cleared = try {
+            api.clearSession(expected)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            toast = "Не удалось выйти. Попробуйте ещё раз."
+            return false
+        }
+        if (!cleared) return false
+        hasSession = false
+        catalogOwner = guestOwner
         me = null
         unread = 0
-        favs = emptySet()
-        tab(Route.Home)
+        favs = guestFavorites()
+        scope.launch { catalog.clear(owner) }
+        return true
+    }
+
+    fun signOut() {
+        val token = api.token ?: return
+        scope.launch {
+            if (!forgetSession(token)) return@launch
+            tab(Route.Home)
+            runCatching { api.revokeSession(token) }
+        }
     }
 }
 
@@ -172,11 +287,33 @@ class AppState(val api: Api, private val scope: CoroutineScope) {
 fun App(baseUrl: String) {
     setSingletonImageLoaderFactory { ctx -> ImageLoader.Builder(ctx).components { add(KtorNetworkFetcherFactory()) }.build() }
     val scope = rememberCoroutineScope()
-    val app = remember { AppState(Api(baseUrl), scope) }
-    LaunchedEffect(Unit) {
+    var restored by remember(baseUrl) { mutableStateOf<AppState?>(null) }
+    var restoreError by remember(baseUrl) { mutableStateOf(false) }
+    var retry by remember(baseUrl) { mutableStateOf(0) }
+    LaunchedEffect(baseUrl, retry) {
+        restoreError = false
+        try {
+            restored = AppState(Api.restore(baseUrl), scope)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            restoreError = true
+        }
+    }
+    val app = restored
+    if (app == null) {
+        TabylTheme {
+            Box(Modifier.fillMaxSize().background(T.page), contentAlignment = Alignment.Center) {
+                if (restoreError) Empty("Не удалось открыть Табыл", "Не удалось загрузить данные на устройстве.", "Повторить") { retry++ }
+                else Text("Загружаем…", color = T.mut)
+            }
+        }
+        return
+    }
+    LaunchedEffect(app) {
         launch { runCatching { app.api.meta() }.onSuccess { app.meta = it } }
         app.refreshMe()
-        if (app.signedIn) runCatching { app.api.favorites() }.onSuccess { r -> app.favs = r.items.map { it.id }.toSet() }
+        if (app.signedIn) runCatching { app.loadFavorites() }
     }
     BackHandler(enabled = app.stack.size > 1) { app.back() }
 
@@ -215,6 +352,7 @@ private fun Screen(r: Route, app: AppState) {
         is Route.Login -> LoginScreen(app, r)
         is Route.Post -> PostScreen(app, r.editId)
         Route.Favorites -> FavoritesScreen(app)
+        Route.Recent -> RecentScreen(app)
         Route.Chats -> ChatsScreen(app)
         is Route.Chat -> ChatScreen(app, r.id)
         Route.Profile -> ProfileScreen(app)

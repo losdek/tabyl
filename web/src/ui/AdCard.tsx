@@ -25,11 +25,13 @@ export function PriceSticker({ price, currency, big = false }: { price: number |
   );
 }
 
-export function AdCard({ ad, fav, priority = false, now, index = 0, shelf = false }: { ad: CardAd; fav?: boolean; priority?: boolean; now?: Date; index?: number; shelf?: boolean }) {
+export function AdCard({ ad, fav, priority = false, now, index = 0, shelf = false, titleTag: Title = "h3" }: {
+  ad: CardAd; fav?: boolean; priority?: boolean; now?: Date; index?: number; shelf?: boolean; titleTag?: "h2" | "h3";
+}) {
   const fresh = (now ?? new Date()).getTime() - ad.createdAt.getTime() < 86_400_000;
   return (
     <article className={`card-in ${shelf ? "w-[156px] shrink-0 snap-start md:w-[200px]" : "mb-4 break-inside-avoid"}`} style={{ "--i": index } as React.CSSProperties}>
-      <Link href={`/ad/${ad.id}`} className="group block">
+      <Link href={`/ad/${ad.id}`} prefetch={false} className="group block">
         <div className="relative overflow-hidden rounded-[14px]">
           {ad.photo ? (
             <Photo
@@ -50,7 +52,7 @@ export function AdCard({ ad, fav, priority = false, now, index = 0, shelf = fals
           {fresh && !ad.promoted && <span className="absolute top-2 left-2 rounded-full bg-bg/90 px-2 py-0.5 text-[11px] font-medium">Новое</span>}
         </div>
         {ad.promoted && <div className="mt-1.5 text-[11px] text-mut">Реклама</div>}
-        <h3 className={`line-clamp-2 text-sm leading-snug font-normal ${ad.promoted ? "mt-0.5" : "mt-2"}`}>{ad.title}</h3>
+        <Title className={`line-clamp-2 text-sm leading-snug font-normal ${ad.promoted ? "mt-0.5" : "mt-2"}`}>{ad.title}</Title>
       </Link>
       <div className="mt-0.5 flex items-center justify-between gap-1 text-xs text-mut">
         <span className="truncate">
@@ -60,8 +62,4 @@ export function AdCard({ ad, fav, priority = false, now, index = 0, shelf = fals
       </div>
     </article>
   );
-}
-
-export function Masonry({ children }: { children: React.ReactNode }) {
-  return <div className="columns-2 gap-2.5 md:columns-4 md:gap-4 lg:columns-5 xl:columns-6">{children}</div>;
 }

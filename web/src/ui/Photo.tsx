@@ -1,11 +1,12 @@
 import { preload } from "react-dom";
+import { PHOTO_WIDTHS, type PhotoWidth } from "@/domain/photo-sizes";
 
 type P = { id: string; width: number; height: number; blur: string };
 
-export const photoUrl = (id: string, w: 320 | 640 | 1280, ext: "webp" | "avif" = "webp") => `/media/p/${id}/${w}.${ext}`;
+export const photoUrl = (id: string, w: PhotoWidth, ext: "webp" | "avif" = "webp") => `/media/p/${id}/${w}.${ext}`;
 
 /**
- * AVIF with WebP fallback at three widths; the blurred placeholder is painted
+ * AVIF with WebP fallback; the blurred placeholder is painted
  * as the background so nothing jumps while the photo loads.
  */
 export function Photo({
@@ -23,7 +24,7 @@ export function Photo({
   priority?: boolean;
   aspect?: string;
 }) {
-  const set = (ext: "webp" | "avif") => ([320, 640, 1280] as const).map((w) => `${photoUrl(photo.id, w, ext)} ${w}w`).join(", ");
+  const set = (ext: "webp" | "avif") => PHOTO_WIDTHS.map((w) => `${photoUrl(photo.id, w, ext)} ${w}w`).join(", ");
   // the first photos on a page are the LCP element: let the browser fetch them with the HTML
   if (priority) preload(photoUrl(photo.id, 640, "avif"), { as: "image", imageSrcSet: set("avif"), imageSizes: sizes, fetchPriority: "high", type: "image/avif" });
   return (

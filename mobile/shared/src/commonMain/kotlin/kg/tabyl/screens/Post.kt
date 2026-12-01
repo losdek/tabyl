@@ -20,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -46,6 +48,7 @@ import kg.tabyl.Route
 import kg.tabyl.data.ApiException
 import kg.tabyl.data.Photo
 import kg.tabyl.data.attrText
+import kg.tabyl.rememberCameraCapture
 import kg.tabyl.rememberPhotoPicker
 import kg.tabyl.ui.Btn
 import kg.tabyl.ui.ErrorLine
@@ -54,6 +57,7 @@ import kg.tabyl.ui.Icons
 import kg.tabyl.ui.T
 import kg.tabyl.ui.TopBar
 import kg.tabyl.ui.press
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -66,6 +70,7 @@ import kotlinx.serialization.json.putJsonObject
 fun PostScreen(app: AppState, editId: String?) {
     val photos = remember { mutableStateListOf<Photo>() }
     var uploading by remember { mutableIntStateOf(0) }
+    var photoMenu by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
@@ -94,15 +99,29 @@ fun PostScreen(app: AppState, editId: String?) {
         }
     }
 
-    val pick = rememberPhotoPicker(10) { list ->
-        list.take(10 - photos.size).forEach { bytes ->
-            uploading++
-            scope.launch {
-                runCatching { app.api.upload(bytes) }.onSuccess { photos.add(it) }.onFailure { app.toast = it.message ?: "Фото не загрузилось" }
-                uploading--
+    fun uploadPhotos(list: List<ByteArray>) {
+        if (busy || uploading > 0) return
+        val selected = list.take(10 - photos.size)
+        uploading = selected.size
+        scope.launch {
+            try {
+                for (bytes in selected) {
+                    try {
+                        photos.add(app.api.upload(bytes))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        app.toast = e.message ?: "Фото не загрузилось"
+                    }
+                    uploading--
+                }
+            } finally {
+                uploading = 0
             }
         }
     }
+    val pick = rememberPhotoPicker(10, ::uploadPhotos)
+    val camera = rememberCameraCapture({ uploadPhotos(listOf(it)) }, { app.toast = it })
 
     fun submit() = scope.launch {
         errors.clear()
@@ -155,12 +174,24 @@ fun PostScreen(app: AppState, editId: String?) {
                     }
                 }
                 if (uploading > 0) item { Box(Modifier.size(104.dp).clip(RoundedCornerShape(12.dp)).background(T.field), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = T.ink, strokeWidth = 2.dp, modifier = Modifier.size(28.dp)) } }
-                if (photos.size + uploading < 10) item {
+                if (photos.size < 10 && uploading == 0 && !busy) item {
                     Box(
-                        Modifier.size(104.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, T.mut.copy(alpha = .5f), RoundedCornerShape(12.dp)).press({ pick(10 - photos.size) }, "Добавить фото"),
+                        Modifier.size(104.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, T.mut.copy(alpha = .5f), RoundedCornerShape(12.dp)).press({
+                            if (camera == null) pick(10 - photos.size) else photoMenu = true
+                        }, "Добавить фото"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) { Icon(Icons.camera, null, tint = T.mut); Text("Добавить", style = MaterialTheme.typography.bodySmall) }
+                        if (camera != null) DropdownMenu(expanded = photoMenu, onDismissRequest = { photoMenu = false }, containerColor = T.bg) {
+                            DropdownMenuItem(text = { Text("Выбрать из галереи") }, onClick = {
+                                photoMenu = false
+                                pick(10 - photos.size)
+                            })
+                            DropdownMenuItem(text = { Text("Сделать фото") }, onClick = {
+                                photoMenu = false
+                                camera()
+                            })
+                        }
                     }
                 }
             }

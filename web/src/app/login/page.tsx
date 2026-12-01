@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { loginDestination } from "@/lib/login-destination";
+import { googleEnabled } from "@/server/google";
 import { currentUser } from "@/server/session";
 import { Logo } from "@/ui/Logo";
 import { BackButton } from "./BackButton";
@@ -16,7 +18,7 @@ const ERRORS: Record<string, string> = {
 
 export default async function LoginPage(props: PageProps<"/login">) {
   const sp = await props.searchParams;
-  const next = typeof sp.next === "string" ? sp.next : "/";
+  const next = loginDestination(typeof sp.next === "string" ? sp.next : undefined);
   if (await currentUser()) redirect(next);
   const error = typeof sp.error === "string" ? ERRORS[sp.error] : undefined;
   return (
@@ -27,7 +29,7 @@ export default async function LoginPage(props: PageProps<"/login">) {
       </div>
       <div className="mt-8">
         {error && <p role="alert" className="animate-rise mb-4 rounded-[10px] bg-field px-3 py-2.5 text-sm">{error}</p>}
-        <LoginForm next={next} initialMode={sp.mode === "register" ? "register" : "login"} />
+        <LoginForm next={next} googleAvailable={googleEnabled()} initialMode={sp.mode === "register" ? "register" : "login"} />
       </div>
     </main>
   );

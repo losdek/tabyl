@@ -6,7 +6,6 @@ import { categoryBySlug } from "@/domain/categories";
 import { count } from "@/lib/format";
 import { countAds, countNewToday, mixPromoted, promotedAds, searchAds } from "@/server/ads";
 import { activeFilterCount, describeFilters, filtersToQuery, parseFilters } from "@/server/filters";
-import { cardJSON } from "@/server/serialize";
 import { currentUser } from "@/server/session";
 import { cityBySlug } from "@/domain/places";
 import { Feed } from "@/ui/Feed";
@@ -75,7 +74,7 @@ export async function SearchView({ sp, mode, category }: { sp: SP; mode: "home" 
         </div>
 
         {items.length ? (
-          <Feed key={`${query}|${cursor ?? ""}`} initial={items.map(cardJSON)} favs={[...favs]} nextCursor={page.nextCursor} query={query} />
+          <Feed key={`${query}|${cursor ?? ""}`} initial={items} favs={favs} nextCursor={page.nextCursor} query={query} titleTag={mode === "home" ? "h3" : "h2"} />
         ) : (
           <div className="mx-auto max-w-md py-16 text-center">
             <p className="text-lg">Ничего не нашлось</p>

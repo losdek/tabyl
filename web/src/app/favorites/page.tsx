@@ -4,7 +4,8 @@ import { getDb } from "@/db/client";
 import { listFavorites } from "@/server/ads";
 import { currentUser } from "@/server/session";
 import { guestFavoriteAds } from "@/server/guest-favs";
-import { AdCard, Masonry } from "@/ui/AdCard";
+import { AdCard } from "@/ui/AdCard";
+import { Masonry } from "@/ui/Masonry";
 import { Header } from "@/ui/Header";
 
 export const metadata: Metadata = { title: "Избранное", robots: { index: false } };
@@ -32,7 +33,7 @@ export default async function FavoritesPage() {
           </div>
         ) : (
           <>
-            <Masonry>{active.map((a) => <AdCard key={a.id} ad={a} fav />)}</Masonry>
+            <Masonry>{active.map((a) => <AdCard key={a.id} ad={a} fav titleTag="h2" />)}</Masonry>
             {gone.length > 0 && (
               <>
                 <h2 className="px-1 pt-6 pb-3 text-sm text-mut">Проданы или сняты</h2>

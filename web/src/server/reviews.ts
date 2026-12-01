@@ -1,10 +1,12 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { DB } from "@/db/client";
 import { reviews, users } from "@/db/schema";
 import { uuid } from "@/lib/ids";
 import { hadRealConversation } from "./chat";
 
 export class ReviewError extends Error {}
+export const reviewReplySchema = z.object({ reply: z.string().trim().min(1).max(1000) });
 
 export async function sellerRating(db: DB, sellerId: string) {
   const [r] = await db
@@ -30,16 +32,23 @@ export async function addReview(db: DB, authorId: string, sellerId: string, rati
   const conv = await canReview(db, authorId, sellerId);
   if (!conv) throw new ReviewError("Отзыв можно оставить после переписки с продавцом");
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new ReviewError("Оценка от 1 до 5");
-  await db.insert(reviews).values({ id: uuid(), sellerId, authorId, conversationId: conv, rating, text: text.trim().slice(0, 1000) });
+  const [saved] = await db.insert(reviews)
+    .values({ id: uuid(), sellerId, authorId, conversationId: conv, rating, text: text.trim().slice(0, 1000) })
+    .onConflictDoNothing({ target: [reviews.authorId, reviews.sellerId] })
+    .returning({ id: reviews.id });
+  if (!saved) throw new ReviewError("Оставить отзыв можно один раз");
 }
 
 export async function replyToReview(db: DB, sellerId: string, reviewId: string, reply: string) {
-  const [r] = await db.select().from(reviews).where(eq(reviews.id, reviewId)).limit(1);
-  if (!r || r.sellerId !== sellerId) throw new ReviewError("Нет доступа");
-  if (r.reply) throw new ReviewError("Ответить можно один раз");
   const text = reply.trim().slice(0, 1000);
   if (!text) throw new ReviewError("Пустой ответ");
-  await db.update(reviews).set({ reply: text, replyAt: new Date() }).where(eq(reviews.id, reviewId));
+  const owned = and(eq(reviews.id, reviewId), eq(reviews.sellerId, sellerId));
+  const [saved] = await db.update(reviews).set({ reply: text, replyAt: new Date() })
+    .where(and(owned, isNull(reviews.reply))).returning({ id: reviews.id });
+  if (!saved) {
+    const [review] = await db.select({ id: reviews.id }).from(reviews).where(owned).limit(1);
+    throw new ReviewError(review ? "Ответить можно один раз" : "Нет доступа");
+  }
 }
 
 export async function reviewsFor(db: DB, sellerId: string) {

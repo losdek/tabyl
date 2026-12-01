@@ -1,12 +1,12 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp, { type Metadata, type Sharp } from "sharp";
 import { and, isNull, lt } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { adPhotos } from "@/db/schema";
+import { PHOTO_WIDTHS } from "@/domain/photo-sizes";
 import { shortId } from "@/lib/ids";
 
-export const PHOTO_WIDTHS = [320, 640, 1280] as const;
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
 export const storageRoot = () => process.env.TABYL_STORAGE_DIR ?? path.join(process.cwd(), "storage");
@@ -25,7 +25,7 @@ async function dHash(img: Sharp): Promise<string> {
 
 /**
  * Store one uploaded photo: auto-rotate by EXIF, strip all metadata (location!),
- * write AVIF + WebP at three widths and a blurred 16 px placeholder.
+ * write responsive AVIF + WebP variants and a blurred 16 px placeholder.
  */
 export async function saveUpload(db: DB, userId: string, input: Buffer) {
   if (input.byteLength > MAX_UPLOAD_BYTES) throw new PhotoError("Фото больше 15 МБ");
@@ -44,13 +44,25 @@ export async function saveUpload(db: DB, userId: string, input: Buffer) {
   const id = shortId(14);
   const dir = photoDir(id);
   await mkdir(dir, { recursive: true });
+  const encoded = new Map<number, Promise<[Buffer, Buffer]>>();
   await Promise.all(
-    PHOTO_WIDTHS.flatMap((w) => {
-      const r = base.clone().resize({ width: w, withoutEnlargement: true });
-      return [
-        r.clone().webp({ quality: 74 }).toFile(path.join(dir, `${w}.webp`)),
-        r.clone().avif({ quality: 52, effort: 2 }).toFile(path.join(dir, `${w}.avif`)),
-      ];
+    PHOTO_WIDTHS.map(async (size) => {
+      // Sizes above the source width share the same encoding.
+      const outputWidth = Math.min(size, width);
+      let variants = encoded.get(outputWidth);
+      if (!variants) {
+        const resized = base.clone().resize({ width: outputWidth, withoutEnlargement: true });
+        variants = Promise.all([
+          resized.clone().webp({ quality: 74 }).toBuffer(),
+          resized.clone().avif({ quality: 52, effort: 2 }).toBuffer(),
+        ]);
+        encoded.set(outputWidth, variants);
+      }
+      const [webp, avif] = await variants;
+      await Promise.all([
+        writeFile(path.join(dir, `${size}.webp`), webp),
+        writeFile(path.join(dir, `${size}.avif`), avif),
+      ]);
     }),
   );
   const tiny = await base.clone().resize(16).webp({ quality: 40 }).toBuffer();
@@ -69,12 +81,17 @@ export async function saveUpload(db: DB, userId: string, input: Buffer) {
 }
 
 export async function readPhotoFile(id: string, file: string): Promise<Buffer | null> {
-  if (!/^[a-z0-9]{14}$/.test(id) || !/^(320|640|1280)\.(webp|avif)$/.test(file)) return null;
-  try {
-    return await readFile(path.join(photoDir(id), file));
-  } catch {
-    return null;
+  const variant = /^(320|640|768|960|1280)\.(webp|avif)$/.exec(file);
+  if (!/^[a-z0-9]{14}$/.test(id) || !variant) return null;
+  const dir = photoDir(id);
+  const [, width, ext] = variant;
+  // Older uploads can use the next larger variant without losing detail.
+  const widths = width === "768" ? ["768", "960", "1280"] : width === "960" ? ["960", "1280"] : [width];
+  for (const candidate of widths) {
+    const photo = await readFile(path.join(dir, `${candidate}.${ext}`)).catch(() => null);
+    if (photo) return photo;
   }
+  return null;
 }
 
 /** Forget photos uploaded but never attached to an ad within a day. */

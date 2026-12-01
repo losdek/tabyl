@@ -2,9 +2,9 @@
 import { redirect } from "next/navigation";
 import { refresh } from "next/cache";
 import { getDb } from "@/db/client";
-import { countView, deleteAd, getAd, setAdStatus } from "@/server/ads";
+import { deleteAd, revealAdPhone, setAdStatus } from "@/server/ads";
 import { ChatError, startConversation } from "@/server/chat";
-import { report } from "@/server/moderation";
+import { report, ReportError } from "@/server/moderation";
 import { currentUser, requireUser } from "@/server/session";
 
 export async function writeToSeller(adId: string) {
@@ -22,11 +22,8 @@ export async function writeToSeller(adId: string) {
 export async function revealPhone(adId: string): Promise<{ phone: string } | { login: true } | { none: true }> {
   const user = await currentUser();
   if (!user) return { login: true };
-  const db = await getDb();
-  const ad = await getAd(db, adId);
-  if (!ad || !ad.seller.phone) return { none: true };
-  await countView(db, adId, "phoneViews");
-  return { phone: ad.seller.phone };
+  const phone = await revealAdPhone(await getDb(), adId);
+  return phone ? { phone } : { none: true };
 }
 
 export async function changeStatus(adId: string, status: "active" | "sold" | "closed") {
@@ -47,7 +44,8 @@ export async function reportAd(adId: string, form: FormData): Promise<string> {
   try {
     await report(await getDb(), user?.id ?? null, "ad", adId, reason, String(form.get("note") ?? ""));
     return "Спасибо, модератор посмотрит";
-  } catch {
-    return "Выберите причину";
+  } catch (error) {
+    if (error instanceof ReportError) return error.message;
+    throw error;
   }
 }

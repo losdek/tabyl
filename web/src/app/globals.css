@@ -6,7 +6,7 @@
   --page: #ede6d7;
   --bg: #fbf7ee;
   --fg: #1d1a12;
-  --mut: #6f6857;
+  --mut: #6a6252;
   --line: #e9e1cf;
   --field: #f1ebdd;
   --card: #ffffff;
@@ -69,6 +69,14 @@
   --color-ok: var(--ok);
   --font-sans: var(--font-rubik), system-ui, sans-serif;
   --radius-ui: 12px;
+}
+
+@layer base {
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--mut);
+    opacity: 1;
+  }
 }
 
 html {

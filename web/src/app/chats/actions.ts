@@ -2,7 +2,7 @@
 import { refresh } from "next/cache";
 import { getDb } from "@/db/client";
 import { ChatError, conversationFor, markRead, sendMessage, setBlocked, type Outgoing } from "@/server/chat";
-import { report } from "@/server/moderation";
+import { report, ReportError } from "@/server/moderation";
 import { currentUser } from "@/server/session";
 
 export async function sendAction(conversationId: string, m: Outgoing): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
@@ -20,6 +20,18 @@ export async function sendAction(conversationId: string, m: Outgoing): Promise<{
 export async function readAction(conversationId: string) {
   const user = await currentUser();
   if (user) await markRead(await getDb(), conversationId, user.id);
+}
+
+export async function reportMessageAction(messageId: string, reason: string): Promise<string | null> {
+  const user = await currentUser();
+  if (!user) return "Войдите, чтобы пожаловаться на сообщение";
+  try {
+    await report(await getDb(), user.id, "message", messageId, reason);
+    return null;
+  } catch (error) {
+    if (error instanceof ReportError) return error.message;
+    throw error;
+  }
 }
 
 export async function blockAction(conversationId: string, block: boolean) {
@@ -40,6 +52,10 @@ export async function reportUserAction(conversationId: string, form: FormData) {
   const c = await conversationFor(db, conversationId, user.id);
   if (!c) return;
   const reason = String(form.get("reason") ?? "Мошенник");
-  await report(db, user.id, "user", c.buyerId === user.id ? c.sellerId : c.buyerId, ["Мошенник", "Спам", "Оскорбления"].includes(reason) ? reason : "Другое", `Из чата ${conversationId}`);
+  try {
+    await report(db, user.id, "user", c.buyerId === user.id ? c.sellerId : c.buyerId, ["Мошенник", "Спам", "Оскорбления"].includes(reason) ? reason : "Другое", `Из чата ${conversationId}`);
+  } catch (error) {
+    if (!(error instanceof ReportError)) throw error;
+  }
   refresh();
 }

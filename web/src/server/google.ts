@@ -5,5 +5,5 @@ export const googleEnabled = () => !!(process.env.GOOGLE_CLIENT_ID && process.en
 
 export function google() {
   const origin = process.env.TABYL_ORIGIN ?? "http://localhost:3000";
-  return new Google(process.env.GOOGLE_CLIENT_ID!, process.env.GOOGLE_CLIENT_SECRET!, `${origin}/auth/google/callback`);
+  return new Google(process.env.GOOGLE_CLIENT_ID!, process.env.GOOGLE_CLIENT_SECRET!, new URL("/auth/google/callback", origin).href);
 }

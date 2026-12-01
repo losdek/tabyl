@@ -37,7 +37,11 @@ import coil3.compose.AsyncImage
 import kg.tabyl.AppState
 import kg.tabyl.Route
 import kg.tabyl.data.AdDetail
+import kg.tabyl.data.ApiException
+import kg.tabyl.data.Card
 import kg.tabyl.data.NBSP
+import kg.tabyl.data.allowsOfflineFallback
+import kg.tabyl.data.asCard
 import kg.tabyl.data.attrText
 import kg.tabyl.data.count
 import kg.tabyl.data.formatNumber
@@ -50,6 +54,7 @@ import kg.tabyl.ui.Avatar
 import kg.tabyl.ui.Btn
 import kg.tabyl.ui.Divider
 import kg.tabyl.ui.Empty
+import kg.tabyl.ui.ErrorLine
 import kg.tabyl.ui.Gap
 import kg.tabyl.ui.Heart
 import kg.tabyl.ui.IconBtn
@@ -57,7 +62,9 @@ import kg.tabyl.ui.Icons
 import kg.tabyl.ui.Kind
 import kg.tabyl.ui.PriceSticker
 import kg.tabyl.ui.T
+import kg.tabyl.ui.TopBar
 import kg.tabyl.ui.press
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private val STATUS = mapOf(
@@ -67,17 +74,77 @@ private val STATUS = mapOf(
 
 @Composable
 fun AdScreen(app: AppState, id: String) {
-    var data by remember { mutableStateOf<AdDetail?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var phone by remember { mutableStateOf<String?>(null) }
-    var reportOpen by remember { mutableStateOf(false) }
+    val owner = app.catalogOwner
+    var data by remember(owner, id) { mutableStateOf<AdDetail?>(null) }
+    var summary by remember(owner, id) { mutableStateOf<Card?>(null) }
+    var offline by remember(owner, id) { mutableStateOf(false) }
+    var loading by remember(owner, id) { mutableStateOf(true) }
+    var error by remember(owner, id) { mutableStateOf<String?>(null) }
+    var phone by remember(owner, id) { mutableStateOf<String?>(null) }
+    var reportOpen by remember(owner, id) { mutableStateOf(false) }
+    var reportPending by remember(owner, id) { mutableStateOf(false) }
+    var reportError by remember(owner, id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    suspend fun load() { runCatching { app.api.ad(id) }.onSuccess { data = it; if (it.favorite) app.mergeFavs(listOf(id)) }.onFailure { error = it.message } }
-    LaunchedEffect(id) { load() }
-    val d = data ?: return Box(Modifier.fillMaxSize()) {
-        if (error != null) Empty("Не открылось", error!!, "Назад") { app.back() }
+    fun submitReport(reason: String) {
+        if (reportPending) return
+        reportPending = true
+        reportError = null
+        scope.launch {
+            try {
+                app.api.report("ad", id, reason)
+                reportOpen = false
+                app.toast = "Спасибо, модератор посмотрит"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ApiException) {
+                reportError = error.message
+            } catch (_: Exception) {
+                reportError = "Не удалось отправить жалобу. Попробуйте ещё раз."
+            } finally {
+                reportPending = false
+            }
+        }
     }
-    val ad = d.ad
+
+    suspend fun load() {
+        loading = true
+        error = null
+        try {
+            if (data == null && summary == null) {
+                data = app.catalog.viewed(owner, id)
+                if (data == null) summary = app.catalog.favorite(owner, id)
+                offline = data != null || summary != null
+            }
+            val listing = app.api.ad(id)
+            if (owner != app.catalogOwner) return
+            data = listing
+            summary = null
+            offline = false
+            if (listing.favorite) app.mergeFavs(listOf(id))
+            app.catalog.saveViewed(owner, listing)
+            if (id in app.favs) app.catalog.setFavorite(owner, listing.asCard(), true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            offline = e.allowsOfflineFallback() && (data != null || summary != null)
+            if (!offline) {
+                data = null
+                summary = null
+                if (e is ApiException && e.status == 404) app.catalog.remove(owner, id)
+            }
+            error = if (e.allowsOfflineFallback()) "Подключитесь к интернету, чтобы открыть объявление." else e.message
+        } finally {
+            loading = false
+        }
+    }
+    LaunchedEffect(owner, id) { load() }
+    val d = data
+    val ad = d?.ad ?: summary ?: return Column(Modifier.fillMaxSize()) {
+        TopBar("Объявление", { app.back() })
+        if (loading) Text("Загружаем…", Modifier.padding(12.dp), color = T.mut)
+        else Empty("Не удалось открыть объявление", error.orEmpty(), "Повторить") { scope.launch { load() } }
+    }
+    val photos = d?.photos ?: listOfNotNull(ad.photo)
     val cat = app.meta?.category(ad.category)
 
     fun withPhone(then: (String) -> Unit) {
@@ -88,18 +155,18 @@ fun AdScreen(app: AppState, id: String) {
     Column(Modifier.fillMaxSize().background(T.bg)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Box {
-                val pager = rememberPagerState { d.photos.size.coerceAtLeast(1) }
+                val pager = rememberPagerState { photos.size.coerceAtLeast(1) }
                 HorizontalPager(pager, Modifier.fillMaxWidth().aspectRatio(4f / 3f).background(T.field)) { i ->
-                    d.photos.getOrNull(i)?.let { p ->
-                        AsyncImage(app.api.photoUrl(p.id, 1280), if (i == 0) ad.title else null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    photos.getOrNull(i)?.let { p ->
+                        AsyncImage(app.api.photoUrl(p.id, if (d == null) 640 else 1280), if (i == 0) ad.title else null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Без фото", color = T.mut) }
                 }
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     IconBtn(Icons.back, "Назад", { app.back() }, bg = T.bg.copy(alpha = .92f))
-                    Heart(id in app.favs, { app.toggleFav(ad) }, size = 44.dp, bg = T.bg.copy(alpha = .92f))
+                    if (!offline) Heart(id in app.favs, { app.toggleFav(ad.copy(photo = photos.firstOrNull())) }, size = 44.dp, bg = T.bg.copy(alpha = .92f))
                 }
-                if (d.photos.size > 1) Text(
-                    "${pager.currentPage + 1} / ${d.photos.size}", color = Color.White, style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
+                if (photos.size > 1) Text(
+                    "${pager.currentPage + 1} / ${photos.size}", color = Color.White, style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 30.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = .55f)).padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
@@ -107,6 +174,10 @@ fun AdScreen(app: AppState, id: String) {
                 Modifier.offset(y = (-20).dp).clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)).background(T.bg).padding(horizontal = 16.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (offline) {
+                    Text("Сохранённая копия", style = MaterialTheme.typography.titleSmall)
+                    if (!loading) Btn("Обновить", { scope.launch { load() } }, kind = Kind.Field)
+                }
                 STATUS[ad.status]?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(color = T.fg), modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(T.field).padding(10.dp)) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PriceSticker(ad.price, ad.currency, big = true)
@@ -145,7 +216,7 @@ fun AdScreen(app: AppState, id: String) {
                     Divider()
                 }
                 if (ad.description.isNotBlank()) Text(ad.description, style = MaterialTheme.typography.bodyLarge)
-                Row(
+                if (!offline && d != null) Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).press({ app.go(Route.Seller(d.seller.id)) }).padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -159,15 +230,20 @@ fun AdScreen(app: AppState, id: String) {
                     }
                     Icon(Icons.next, null, tint = T.mut)
                 }
-                phone?.let { Text("${formatPhone(it)} — скажите, что нашли на Табыле", style = MaterialTheme.typography.bodyMedium) }
+                if (!offline) phone?.let { Text("${formatPhone(it)} — скажите, что нашли на Табыле", style = MaterialTheme.typography.bodyMedium) }
                 Text("Не переводите предоплату. Встречайтесь в людных местах и проверяйте товар до оплаты.", style = MaterialTheme.typography.bodySmall)
-                if (!d.mine && ad.status == "active") {
-                    Text("Пожаловаться", style = MaterialTheme.typography.bodySmall, modifier = Modifier.press({ reportOpen = !reportOpen }).padding(vertical = 8.dp))
+                if (!offline && d != null && !d.mine && ad.status == "active") {
+                    Text("Пожаловаться", style = MaterialTheme.typography.bodySmall, modifier = Modifier.press({
+                        if (!reportPending) {
+                            reportOpen = !reportOpen
+                            reportError = null
+                        }
+                    }).padding(vertical = 8.dp))
                     if (reportOpen) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Мошенничество", "Товар продан", "Неверная цена", "Запрещённый товар", "Дубликат", "Другое").forEach { reason ->
-                            Chip(reason, false) {
-                                scope.launch { runCatching { app.api.report("ad", id, reason) }.onSuccess { reportOpen = false; app.toast = "Спасибо, модератор посмотрит" } }
-                            }
+                        ErrorLine(reportError)
+                        if (reportPending) Text("Отправляем жалобу…", style = MaterialTheme.typography.bodySmall)
+                        listOf("Мошенничество", "Товар продан", "Неверная цена", "Запрещённый товар", "Дубликат", "Оскорбления", "Другое").forEach { reason ->
+                            Btn(reason, onClick = { submitReport(reason) }, kind = Kind.Field, enabled = !reportPending)
                         }
                     }
                 }
@@ -175,27 +251,29 @@ fun AdScreen(app: AppState, id: String) {
             }
         }
         // bottom actions
-        Row(
-            Modifier.fillMaxWidth().background(T.bg).navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (d.mine) {
-                if (ad.status == "active") Btn("Продвинуть", { app.go(Route.Promote(id)) }, Modifier.weight(1f), kind = Kind.Sun)
-                Btn("Изменить", { app.go(Route.Post(id)) }, Modifier.weight(1f), kind = Kind.Field)
-                val next = if (ad.status == "active") "sold" else "active"
-                Btn(if (next == "sold") "Продано" else "Вернуть", {
-                    scope.launch { runCatching { app.api.setStatus(id, next) }.onSuccess { load() }.onFailure { app.toast = it.message } }
-                }, kind = Kind.Field)
-            } else if (ad.status == "active") {
-                if (d.seller.hasPhone) {
-                    IconBtn(Icons.phone, "Позвонить", { withPhone { openUrl("tel:$it") } }, bg = T.field, size = 52.dp)
-                    IconBtn(Icons.wa, "Написать в WhatsApp", { withPhone { openUrl("https://wa.me/${it.removePrefix("+")}") } }, bg = T.field, size = 52.dp)
-                }
-                Btn("Написать", {
-                    if (app.requireLogin(Route.Ad(id))) scope.launch {
-                        runCatching { app.api.startChat(id) }.onSuccess { app.go(Route.Chat(it)) }.onFailure { app.toast = it.message }
+        if (!offline && d != null) {
+            Row(
+                Modifier.fillMaxWidth().background(T.bg).navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (d.mine) {
+                    if (ad.status == "active") Btn("Продвинуть", { app.go(Route.Promote(id)) }, Modifier.weight(1f), kind = Kind.Sun)
+                    Btn("Изменить", { app.go(Route.Post(id)) }, Modifier.weight(1f), kind = Kind.Field)
+                    val next = if (ad.status == "active") "sold" else "active"
+                    Btn(if (next == "sold") "Продано" else "Вернуть", {
+                        scope.launch { runCatching { app.api.setStatus(id, next) }.onSuccess { load() }.onFailure { app.toast = it.message } }
+                    }, kind = Kind.Field)
+                } else if (ad.status == "active") {
+                    if (d.seller.hasPhone) {
+                        IconBtn(Icons.phone, "Позвонить", { withPhone { openUrl("tel:$it") } }, bg = T.field, size = 52.dp)
+                        IconBtn(Icons.wa, "Написать в WhatsApp", { withPhone { openUrl("https://wa.me/${it.removePrefix("+")}") } }, bg = T.field, size = 52.dp)
                     }
-                }, Modifier.weight(1f).size(52.dp))
+                    Btn("Написать", {
+                        if (app.requireLogin(Route.Ad(id))) scope.launch {
+                            runCatching { app.api.startChat(id) }.onSuccess { app.go(Route.Chat(it)) }.onFailure { app.toast = it.message }
+                        }
+                    }, Modifier.weight(1f).size(52.dp))
+                }
             }
         }
     }

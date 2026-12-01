@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { DB } from "@/db/client";
-import { users } from "@/db/schema";
+import { adPhotos, users } from "@/db/schema";
 import {
-  AdValidationError, countAds, createAd, getAd, mixPromoted, searchAds, setAdStatus, toggleFavorite, updateAd, type AdInput,
+  AdValidationError, countAds, createAd, getAd, mixPromoted, revealAdPhone, searchAds, setAdStatus, toggleFavorite, updateAd, type AdInput,
 } from "@/server/ads";
-import { approveAd, report } from "@/server/moderation";
+import { approveAd, banUser, queue, rejectAd, report } from "@/server/moderation";
 import { freshDb } from "./helpers";
 
 let db: DB;
@@ -51,6 +51,59 @@ describe("posting", () => {
     await setAdStatus(db, "s", id, "sold");
     expect((await getAd(db, id))?.ad.status).toBe("sold");
   });
+
+  it("rechecks the current listing before republishing it", async () => {
+    const { id } = await createAd(db, "s", phone());
+    await setAdStatus(db, "s", id, "closed");
+    await updateAd(db, "s", id, phone({ description: "Реклама казино" }));
+    expect((await getAd(db, id))?.ad.status).toBe("closed");
+
+    await setAdStatus(db, "s", id, "active");
+    expect((await getAd(db, id))?.ad.status).toBe("pending");
+    expect((await searchAds(db, { city: "bishkek" })).items).toHaveLength(0);
+  });
+
+  it("returns an edited rejected listing to the moderation queue", async () => {
+    await db.insert(users).values({ id: "adm", role: "admin" });
+    const { id } = await createAd(db, "s", phone());
+    await rejectAd(db, "adm", id, "Уточните состояние");
+    const updated = await updateAd(db, "s", id, phone({ description: "Уточнил состояние" }));
+    expect(updated.status).toBe("pending");
+    expect((await getAd(db, id))?.ad).toMatchObject({ status: "pending", rejectReason: null });
+    expect(await approveAd(db, "adm", id)).toBe(true);
+    expect((await getAd(db, id))?.ad.status).toBe("active");
+  });
+
+  it("keeps a listing in moderation when its seller is banned", async () => {
+    await db.insert(users).values({ id: "adm", role: "admin" });
+    const { id } = await createAd(db, "s", phone({ description: "Реклама казино" }));
+    await banUser(db, "adm", "s", "Проверка");
+    expect(await approveAd(db, "adm", id)).toBe(false);
+    expect((await getAd(db, id))?.ad.status).toBe("pending");
+  });
+
+  it("keeps the order of distinct photos and attaches a photo to just one listing", async () => {
+    await db.insert(adPhotos).values(["first", "second"].map((id) => ({
+      id, userId: "s", width: 320, height: 320, blur: "", phash: id,
+    })));
+    const a = await createAd(db, "s", phone({ photoIds: ["first", "second", "first"] }));
+    const b = await createAd(db, "s", phone({ photoIds: ["second"] }));
+    expect((await getAd(db, a.id))?.photos.map((p) => p.id)).toEqual(["first", "second"]);
+    expect((await getAd(db, b.id))?.photos).toEqual([]);
+  });
+
+  it("counts successful contact lookups and hides contacts when a listing closes or the seller is banned", async () => {
+    await db.insert(users).values({ id: "adm", role: "admin" });
+    const { id } = await createAd(db, "s", phone());
+    expect(await revealAdPhone(db, id)).toBe("+996700000001");
+    await setAdStatus(db, "s", id, "sold");
+    expect(await revealAdPhone(db, id)).toBeNull();
+    await setAdStatus(db, "s", id, "active");
+    await banUser(db, "adm", "s", "Проверка");
+    expect(await revealAdPhone(db, id)).toBeNull();
+    expect((await getAd(db, id))?.ad).toMatchObject({ phoneViews: 1, status: "closed" });
+    await expect(setAdStatus(db, "s", id, "active")).rejects.toThrow("seller_unavailable");
+  });
 });
 
 describe("search", () => {
@@ -92,6 +145,18 @@ describe("search", () => {
 });
 
 describe("favourites and reports", () => {
+  it("queues reports only for an active listing that belongs to someone else", async () => {
+    const { id } = await createAd(db, "s", phone());
+    await expect(report(db, "b", "ad", "missing", "Неверная цена")).rejects.toThrow("Объявление больше недоступно");
+    await expect(report(db, "s", "ad", id, "Неверная цена")).rejects.toThrow("своё объявление");
+    await setAdStatus(db, "s", id, "closed");
+    await expect(report(db, "b", "ad", id, "Неверная цена")).rejects.toThrow("Объявление больше недоступно");
+    expect((await queue(db)).reports).toEqual([]);
+    await setAdStatus(db, "s", id, "active");
+    await report(db, null, "ad", id, "Неверная цена");
+    expect((await queue(db)).reports).toMatchObject([{ targetId: id, reason: "Неверная цена", reporterId: null }]);
+  });
+
   it("toggles favourites", async () => {
     const { id } = await createAd(db, "s", phone());
     expect(await toggleFavorite(db, "b", id)).toBe(true);

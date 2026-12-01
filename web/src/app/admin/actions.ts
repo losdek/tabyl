@@ -1,5 +1,6 @@
 "use server";
 import { refresh } from "next/cache";
+import { redirect } from "next/navigation";
 import { getDb } from "@/db/client";
 import { approveAd, banUser, deleteMessage, dismissReport, rejectAd, unbanUser } from "@/server/moderation";
 import { refundOrder } from "@/server/promo";
@@ -12,7 +13,9 @@ async function run(fn: (adminId: string) => Promise<unknown>) {
 }
 
 export async function approveAction(adId: string) {
-  await run(async (a) => approveAd(await getDb(), a, adId));
+  const admin = await requireAdmin();
+  if (!(await approveAd(await getDb(), admin.id, adId))) redirect("/admin?error=approval");
+  refresh();
 }
 export async function rejectAction(adId: string, form: FormData) {
   const reason = String(form.get("reason") ?? "").trim() || "Нарушение правил";

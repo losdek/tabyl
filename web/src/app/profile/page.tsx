@@ -2,8 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { getDb } from "@/db/client";
-import { count, formatPhone, formatPrice, NBSP } from "@/lib/format";
+import { count, formatPhone, formatPrice, NBSP, relativeTime } from "@/lib/format";
 import { myAds } from "@/server/ads";
+import { googleEnabled } from "@/server/google";
+import { sellerModerationHistory } from "@/server/moderation";
 import { sellerRating } from "@/server/reviews";
 import { savedWithNew } from "@/server/saved";
 import { isAdmin, requireUser } from "@/server/session";
@@ -23,7 +25,9 @@ export default async function ProfilePage(props: PageProps<"/profile">) {
   const user = await requireUser("/profile");
   const sp = await props.searchParams;
   const db = await getDb();
-  const [mine, saved, rating] = await Promise.all([myAds(db, user.id), savedWithNew(db, user.id), sellerRating(db, user.id)]);
+  const [mine, saved, rating, moderation] = await Promise.all([
+    myAds(db, user.id), savedWithNew(db, user.id), sellerRating(db, user.id), sellerModerationHistory(db, user.id),
+  ]);
   const theme = (await cookies()).get("theme")?.value ?? "auto";
   return (
     <>
@@ -39,6 +43,22 @@ export default async function ProfilePage(props: PageProps<"/profile">) {
           {sp.deleted === "1" && <p role="status" className="mt-3 text-sm text-ok">Объявление удалено</p>}
           {sp.welcome === "1" && <p role="status" className="animate-rise mt-3 rounded-[10px] bg-field px-3 py-2.5 text-sm">Добро пожаловать! Укажите имя ниже — его увидят покупатели.</p>}
         </section>
+
+        {moderation.length > 0 && (
+          <section>
+            <h2 className="mb-2 text-lg font-medium">Уведомления модерации</h2>
+            <ul className="divide-y divide-line">
+              {moderation.map((event) => (
+                <li key={event.id} className="grid gap-1 py-3 text-sm">
+                  <span className="font-medium">{event.decision === "approved" ? "Объявление одобрено" : "Объявление отклонено"}</span>
+                  <Link href={`/ad/${event.adId}`} className="link w-fit break-words">{event.title}</Link>
+                  {event.reason && <p className="break-words">{event.reason}</p>}
+                  <time dateTime={event.createdAt} className="text-xs text-mut">{relativeTime(new Date(event.createdAt))}</time>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <section>
           <div className="mb-2 flex items-baseline justify-between">
@@ -100,6 +120,12 @@ export default async function ProfilePage(props: PageProps<"/profile">) {
         <section>
           <h2 className="mb-3 text-lg font-medium">Настройки</h2>
           <ProfileForm name={user.name} city={user.city} theme={theme} />
+          {googleEnabled() && (
+            <div className="mt-4 space-y-1 text-sm">
+              {user.googleSub ? <p role="status">Аккаунт Google привязан</p> : <a href="/auth/google?link=1" className="link">Привязать аккаунт Google</a>}
+              {sp.google === "error" && <p role="alert" className="text-danger">Не удалось привязать аккаунт Google. Попробуйте ещё раз.</p>}
+            </div>
+          )}
         </section>
 
         <section className="flex flex-wrap gap-x-6 gap-y-2 text-sm">

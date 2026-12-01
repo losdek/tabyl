@@ -2,16 +2,18 @@
   "name": "tabyl-web",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
     "db:generate": "drizzle-kit generate",
-    "check": "tsc --noEmit && eslint && vitest run"
+    "check": "npm run typecheck && eslint && vitest run",
+    "lhci": "npm run build && node scripts/lighthouse.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "0.5.17",
@@ -35,6 +37,8 @@
     "drizzle-kit": "0.31.11",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "lighthouse": "12.8.2",
+    "puppeteer-core": "24.43.1",
     "tailwindcss": "4.3.3",
     "typescript": "^5",
     "vitest": "5.1.1"

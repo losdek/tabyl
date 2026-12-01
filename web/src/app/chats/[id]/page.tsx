@@ -5,6 +5,7 @@ import { getDb } from "@/db/client";
 import { cityName } from "@/domain/places";
 import { formatPrice, lastSeen } from "@/lib/format";
 import { thread } from "@/server/chat";
+import { REPORT_REASONS } from "@/server/moderation";
 import { canReview } from "@/server/reviews";
 import { requireUser } from "@/server/session";
 import { Icon } from "@/ui/icons";
@@ -64,6 +65,7 @@ export default async function ChatPage(props: PageProps<"/chats/[id]">) {
         me={user.id}
         city={ad ? cityName(ad.city) : ""}
         blocked={blocked}
+        reportReasons={REPORT_REASONS.message}
         initial={messages.map((m) => ({ ...m, createdAt: m.createdAt.toISOString(), readAt: m.readAt?.toISOString() ?? null }))}
       />
     </main>
